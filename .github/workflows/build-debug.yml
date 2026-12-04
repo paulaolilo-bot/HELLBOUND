@@ -31,14 +31,22 @@ jobs:
       - name: Prepare debug-only build
         shell: bash
         run: |
+          set -euo pipefail
           keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           python3 - <<"PY"
           from pathlib import Path
-          p=Path("app/build.gradle.kts")
-          s=p.read_text().replace("dependencies {\n", "dependencies {\n  implementation(\"org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2\")\n", 1)
+          p = Path("app/build.gradle.kts")
+          s = p.read_text()
+          edits = [
+              ("import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy\\n", ""),
+              ("  alias(libs.plugins.google.services)\\n", ""),
+              ("googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }\\n", ""),
+          ]
+          for old, new in edits:
+              if old not in s:
+                  raise SystemExit(f"Expected Firebase build config not found: {old!r}")
+              s = s.replace(old, new, 1)
           p.write_text(s)
-          p=Path("app/src/main/res/values/build_only_google_config.xml")
-          p.write_text("<resources><string name=\"default_web_client_id\" translatable=\"false\">unconfigured</string></resources>")
           PY
       - name: Assemble debug
         run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace --no-daemon
