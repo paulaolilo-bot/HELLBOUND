@@ -36,17 +36,18 @@ jobs:
           python3 - <<"PY"
           from pathlib import Path
           p = Path("app/build.gradle.kts")
-          s = p.read_text()
-          edits = [
-              ("import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy\\n", ""),
-              ("  alias(libs.plugins.google.services)\\n", ""),
-              ("googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }\\n", ""),
-          ]
-          for old, new in edits:
-              if old not in s:
-                  raise SystemExit(f"Expected Firebase build config not found: {old!r}")
-              s = s.replace(old, new, 1)
-          p.write_text(s)
+          lines = p.read_text().splitlines()
+          markers = (
+              "import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy",
+              "alias(libs.plugins.google.services)",
+              "googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }",
+          )
+          for marker in markers:
+              matches = [line for line in lines if marker in line]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected exactly one Firebase config line for {marker!r}, found {len(matches)}")
+              lines = [line for line in lines if marker not in line]
+          p.write_text("\\n".join(lines) + "\\n")
           PY
       - name: Assemble debug
         run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace --no-daemon
