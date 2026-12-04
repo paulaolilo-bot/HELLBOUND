@@ -48,6 +48,9 @@ jobs:
                   raise SystemExit(f"Expected exactly one Firebase config line for {marker!r}, found {len(matches)}")
               lines = [line for line in lines if marker not in line]
           p.write_text(chr(10).join(lines) + chr(10))
+          res = Path("app/src/main/res/values/build_only_google_config.xml")
+          res.parent.mkdir(parents=True, exist_ok=True)
+          res.write_text("<resources><string name=\"default_web_client_id\" translatable=\"false\">unconfigured</string></resources>")
           PY
       - name: Assemble debug
         run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace --no-daemon
