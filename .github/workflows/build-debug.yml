@@ -1,0 +1,40 @@
+name: Build debug APK
+on:
+  push:
+    branches: [apk-build-debug]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-36.1' 'build-tools;36.0.0'
+      - name: Prepare debug-only build
+        shell: bash
+        run: |
+          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US'
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/build.gradle.kts')
+          s=p.read_text().replace('dependencies {\n', 'dependencies {\n  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")\n', 1)
+          p.write_text(s)
+          p=Path('app/src/main/res/values/build_only_google_config.xml')
+          p.write_text('<resources><string name="default_web_client_id" translatable="false">unconfigured</string></resources>')
+          PY
+      - name: Assemble debug
+        run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HELLBOUND-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
