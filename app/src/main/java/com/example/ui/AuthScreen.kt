@@ -18,15 +18,19 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,17 +62,24 @@ import com.example.ui.theme.TacticalSteel
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: () -> Unit,
+    onContinueWithoutGoogle: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
 
     var isLoading by remember { mutableStateOf(false) }
-    var isCheckingAutoSignIn by remember { mutableStateOf(true) }
+    var isCheckingAutoSignIn by remember { mutableStateOf(credentialManager != null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(credentialManager) {
+        if (credentialManager == null) {
+            isCheckingAutoSignIn = false
+            return@LaunchedEffect
+        }
         AuthManager.attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
@@ -88,7 +99,7 @@ fun AuthScreen(
             .fillMaxSize()
             .background(AbyssalGraphite)
     ) {
-        // Full-bleed cinematic hero artwork
+        // Full-bleed cinematic hero artwork (loaded from drawable-nodpi for low memory footprint)
         Image(
             painter = painterResource(id = R.drawable.img_title_hero_1796375817484),
             contentDescription = stringResource(R.string.cd_title_hero),
@@ -96,15 +107,15 @@ fun AuthScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Asymmetric tactical gradient overlay (crisp negative space on left for typography & CTA)
+        // Asymmetric tactical gradient overlay
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
-                        0.0f to AbyssalGraphite.copy(alpha = 0.94f),
-                        0.48f to AbyssalGraphite.copy(alpha = 0.74f),
-                        1.0f to AbyssalGraphite.copy(alpha = 0.22f)
+                        0.0f to AbyssalGraphite.copy(alpha = 0.95f),
+                        0.50f to AbyssalGraphite.copy(alpha = 0.78f),
+                        1.0f to AbyssalGraphite.copy(alpha = 0.24f)
                     )
                 )
         )
@@ -112,9 +123,10 @@ fun AuthScreen(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .fillMaxWidth(0.56f)
+                .fillMaxWidth(0.58f)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 28.dp, vertical = 20.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 28.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.Center
         ) {
             Surface(
@@ -141,7 +153,7 @@ fun AuthScreen(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
             Text(
                 text = "OPERATION:",
@@ -154,7 +166,7 @@ fun AuthScreen(
                 color = MaterialTheme.colorScheme.onBackground
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
             Text(
                 text = stringResource(R.string.auth_tagline),
@@ -162,15 +174,21 @@ fun AuthScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(16.dp))
 
+            // Primary Action: Google Cloud Sign-In
             Button(
                 onClick = {
+                    val cm = credentialManager
+                    if (cm == null) {
+                        errorMessage = "Serviços Google indisponíveis neste aparelho. Use 'Jogar sem Google'."
+                        return@Button
+                    }
                     errorMessage = null
                     isLoading = true
                     AuthManager.onGoogleSignInClicked(
                         context = context,
-                        credentialManager = credentialManager,
+                        credentialManager = cm,
                         onAuthSuccess = {
                             isLoading = false
                             onAuthSuccess()
@@ -192,13 +210,13 @@ fun AuthScreen(
                 ),
                 shape = MaterialTheme.shapes.small,
                 modifier = Modifier
-                    .height(52.dp)
-                    .fillMaxWidth(0.78f)
+                    .height(50.dp)
+                    .fillMaxWidth(0.84f)
                     .testTag("google_sign_in_button")
             ) {
                 if (isLoading || isCheckingAutoSignIn) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                         color = AbyssalGraphite,
                         strokeWidth = 2.dp
                     )
@@ -211,7 +229,7 @@ fun AuthScreen(
                     Icon(
                         imageVector = Icons.Filled.Login,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
@@ -221,12 +239,46 @@ fun AuthScreen(
                 }
             }
 
+            Spacer(Modifier.height(10.dp))
+
+            // Secondary Action: Instant Play Without Google (Local Device Profile)
+            OutlinedButton(
+                onClick = {
+                    errorMessage = null
+                    onContinueWithoutGoogle()
+                },
+                border = BorderStroke(1.5.dp, HudCyan.copy(alpha = 0.85f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = TacticalSteel.copy(alpha = 0.82f),
+                    contentColor = HudCyan
+                ),
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier
+                    .height(50.dp)
+                    .fillMaxWidth(0.84f)
+                    .testTag("local_guest_sign_in_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = HudCyan,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = stringResource(R.string.btn_sign_in_local).uppercase(),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White
+                )
+            }
+
             if (errorMessage != null) {
                 Spacer(Modifier.height(10.dp))
                 Surface(
-                    color = CrimsonImpact.copy(alpha = 0.18f),
+                    color = CrimsonImpact.copy(alpha = 0.20f),
                     border = BorderStroke(1.dp, CrimsonImpact),
-                    shape = MaterialTheme.shapes.extraSmall
+                    shape = MaterialTheme.shapes.extraSmall,
+                    modifier = Modifier.fillMaxWidth(0.84f)
                 ) {
                     Text(
                         text = errorMessage!!,
@@ -237,7 +289,7 @@ fun AuthScreen(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -248,7 +300,7 @@ fun AuthScreen(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "OpenGL ES 3.0 • 5 Capítulos • Cobertura Tática • Controles Bluetooth",
+                    text = "OpenGL ES 3.0 PBR • 7 Capítulos • Modo Horda • Controles Bluetooth",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -266,7 +318,7 @@ fun AuthScreen(
                 .padding(16.dp)
         ) {
             Text(
-                text = "VANGUARDA 7 // BUILD 1.0",
+                text = "VANGUARDA 7 // BUILD 2.1",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)

@@ -6,18 +6,22 @@ import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -43,6 +47,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AuthManager
+import com.example.data.LocalProfileStore
 import com.example.data.ProfileRepository
 import com.example.data.SettingsStore
 import com.example.engine.GamepadInputBridge
@@ -58,6 +63,7 @@ import com.example.ui.SettingsScreen
 import com.example.ui.StatsAchievementsScreen
 import com.example.ui.theme.AbyssalGraphite
 import com.example.ui.theme.CrimsonImpact
+import com.example.ui.theme.HudCyan
 import com.example.ui.theme.LastFrontierTheme
 import com.example.ui.theme.MilitaryAmber
 import com.example.viewmodel.AppScreen
@@ -72,13 +78,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        configureImmersiveLandscape()
 
         setContent {
             LastFrontierTheme {
                 LastFrontierRoot()
             }
         }
+
+        window.decorView.post { configureImmersiveLandscape() }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -99,35 +106,98 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun configureImmersiveLandscape() {
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+        runCatching {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+        }
     }
+}
+
+private sealed interface SessionMode {
+    data object SignedOut : SessionMode
+    data class GoogleCloud(val uid: String, val displayName: String?) : SessionMode
+    data class LocalOffline(val callsign: String) : SessionMode
 }
 
 @Composable
 fun LastFrontierRoot() {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    val context = LocalContext.current
+    var session by remember {
+        val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        val initial = when {
+            firebaseUser != null -> SessionMode.GoogleCloud(firebaseUser.uid, firebaseUser.displayName)
+            LocalProfileStore.isLocalSessionActive(context) -> SessionMode.LocalOffline(LocalProfileStore.getLocalCallsign(context))
+            else -> SessionMode.SignedOut
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+        mutableStateOf<SessionMode>(initial)
     }
 
-    val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        val uid = user.uid
-        key(uid) {
-            AuthenticatedGameApp(
-                uid = uid,
-                displayName = user.displayName,
-                onSignedOut = { currentUser = null }
+    DisposableEffect(Unit) {
+        val auth = runCatching { Firebase.auth }.getOrNull()
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            val u = firebaseAuth.currentUser
+            if (u != null) {
+                LocalProfileStore.setLocalSession(context, false)
+                session = SessionMode.GoogleCloud(u.uid, u.displayName)
+            } else if (session is SessionMode.GoogleCloud) {
+                session = SessionMode.SignedOut
+            }
+        }
+        runCatching { auth?.addAuthStateListener(listener) }
+        onDispose { runCatching { auth?.removeAuthStateListener(listener) } }
+    }
+
+    when (val active = session) {
+        SessionMode.SignedOut -> {
+            AuthScreen(
+                onAuthSuccess = {
+                    val u = runCatching { Firebase.auth.currentUser }.getOrNull()
+                    if (u != null) {
+                        LocalProfileStore.setLocalSession(context, false)
+                        session = SessionMode.GoogleCloud(u.uid, u.displayName)
+                    }
+                },
+                onContinueWithoutGoogle = {
+                    val callsign = LocalProfileStore.getLocalCallsign(context)
+                    LocalProfileStore.setLocalSession(context, true, callsign)
+                    session = SessionMode.LocalOffline(callsign)
+                }
             )
+        }
+
+        is SessionMode.GoogleCloud -> {
+            key("cloud_${active.uid}") {
+                AuthenticatedGameApp(
+                    uid = active.uid,
+                    displayName = active.displayName,
+                    isLocalOffline = false,
+                    onSwitchToLocalOffline = {
+                        val callsign = active.displayName?.uppercase()?.take(24) ?: "SGT. VARGA"
+                        LocalProfileStore.setLocalSession(context, true, callsign)
+                        session = SessionMode.LocalOffline(callsign)
+                    },
+                    onSignedOut = {
+                        LocalProfileStore.setLocalSession(context, false)
+                        session = SessionMode.SignedOut
+                    }
+                )
+            }
+        }
+
+        is SessionMode.LocalOffline -> {
+            key("local_${LocalProfileStore.LOCAL_UID}") {
+                AuthenticatedGameApp(
+                    uid = LocalProfileStore.LOCAL_UID,
+                    displayName = active.callsign,
+                    isLocalOffline = true,
+                    onSwitchToLocalOffline = {},
+                    onSignedOut = {
+                        LocalProfileStore.setLocalSession(context, false)
+                        session = SessionMode.SignedOut
+                    }
+                )
+            }
         }
     }
 }
@@ -136,20 +206,25 @@ fun LastFrontierRoot() {
 private fun AuthenticatedGameApp(
     uid: String,
     displayName: String?,
+    isLocalOffline: Boolean,
+    onSwitchToLocalOffline: () -> Unit,
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
 
+    val vmKey = if (isLocalOffline) "local_$uid" else "cloud_$uid"
     val vm: MainViewModel = viewModel(
-        key = uid,
+        key = vmKey,
         factory = viewModelFactory {
             initializer {
                 MainViewModel(
                     uid = uid,
                     displayName = displayName,
-                    repository = ProfileRepository(context.applicationContext),
+                    repository = ProfileRepository(context.applicationContext, isLocalOffline = isLocalOffline),
                     settingsStore = SettingsStore(context.applicationContext)
                 )
             }
@@ -183,7 +258,7 @@ private fun AuthenticatedGameApp(
                     CircularProgressIndicator(color = MilitaryAmber)
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        "SINCRONIZANDO DADOS DA VANGUARDA 7...",
+                        text = if (isLocalOffline) "CARREGANDO PERFIL LOCAL DA VANGUARDA 7..." else "SINCRONIZANDO DADOS DA VANGUARDA 7...",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -200,11 +275,21 @@ private fun AuthenticatedGameApp(
                     Spacer(Modifier.height(8.dp))
                     Text(state.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(16.dp))
-                    Button(
-                        onClick = { vm.initializeProfile() },
-                        colors = ButtonDefaults.buttonColors(containerColor = MilitaryAmber, contentColor = AbyssalGraphite)
-                    ) {
-                        Text("TENTAR NOVAMENTE", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = { vm.initializeProfile() },
+                            colors = ButtonDefaults.buttonColors(containerColor = MilitaryAmber, contentColor = AbyssalGraphite)
+                        ) {
+                            Text("TENTAR NOVAMENTE", style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (!isLocalOffline) {
+                            OutlinedButton(
+                                onClick = onSwitchToLocalOffline,
+                                border = BorderStroke(1.dp, HudCyan)
+                            ) {
+                                Text("JOGAR SEM GOOGLE", style = MaterialTheme.typography.labelLarge, color = HudCyan)
+                            }
+                        }
                     }
                 }
             }
@@ -218,8 +303,12 @@ private fun AuthenticatedGameApp(
                         onNewCampaign = { vm.startNewCampaign() },
                         onNavigate = { vm.navigateTo(it) },
                         onSignOut = {
-                            AuthManager.signOut(credentialManager, scope) {
+                            if (isLocalOffline || credentialManager == null) {
                                 onSignedOut()
+                            } else {
+                                AuthManager.signOut(credentialManager, scope) {
+                                    onSignedOut()
+                                }
                             }
                         }
                     )

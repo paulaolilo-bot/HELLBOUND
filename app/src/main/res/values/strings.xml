@@ -3,7 +3,8 @@
     <string name="game_full_title">OPERATION: LAST FRONTIER</string>
     <string name="game_subtitle">UNIDADE ESPECIAL VANGUARDA 7 — COMBATE TÁTICO 3D</string>
     <string name="btn_sign_in_google">Entrar com Google</string>
-    <string name="auth_tagline">Sincronize sua campanha, arsenal, melhorias e conquistas na nuvem.</string>
+    <string name="btn_sign_in_local">Jogar sem Google (Conta Local)</string>
+    <string name="auth_tagline">Sincronize na nuvem com o Google ou jogue imediatamente com progresso salvo no dispositivo.</string>
     <string name="menu_continue">Continuar Campanha</string>
     <string name="menu_new_campaign">Nova Campanha</string>
     <string name="menu_chapters">Capítulos</string>

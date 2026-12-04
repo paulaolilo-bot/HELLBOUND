@@ -200,6 +200,7 @@ fun GameplayScreen(
             factory = { ctx ->
                 GLSurfaceView(ctx).apply {
                     setEGLContextClientVersion(3)
+                    runCatching { setEGLConfigChooser(8, 8, 8, 8, 16, 0) }
                     preserveEGLContextOnPause = true
                     setRenderer(GameGLRenderer(engine) { snapshot -> hud = snapshot })
                     renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY

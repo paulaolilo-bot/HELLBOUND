@@ -383,6 +383,7 @@ fun CharacterShowcase3DCard(
                 factory = { ctx ->
                     GLSurfaceView(ctx).apply {
                         setEGLContextClientVersion(3)
+                        runCatching { setEGLConfigChooser(8, 8, 8, 8, 16, 0) }
                         preserveEGLContextOnPause = true
                         setRenderer(CharacterShowcaseGLRenderer(visualState))
                         renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
