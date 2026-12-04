@@ -47,21 +47,38 @@ function validProfilePayload(uid, timestamp = new Date(Date.now() - 2000)) {
     shotsHit: 0,
     missionsCompleted: 0,
     bossDefeatedCount: 0,
+    bestHordeWave: 0,
+    bestHordeScore: 0,
+    meleeExecutions: 0,
     createdAt: timestamp,
     updatedAt: timestamp,
   };
 }
 
-function validMissionRecordPayload(uid, chapter = 1, timestamp = new Date(Date.now() - 2000)) {
+function validMissionRecordPayload(uid, chapter = 7, timestamp = new Date(Date.now() - 2000)) {
   return {
     userId: uid,
     chapterNumber: chapter,
-    bestScore: 1450,
-    bestTimeSeconds: 185,
+    bestScore: 3450,
+    bestTimeSeconds: 215,
     highestDifficultyCleared: "VETERAN",
     completed: true,
-    kills: 18,
-    headshots: 6,
+    kills: 28,
+    headshots: 9,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+}
+
+function validHordeEntryPayload(uid, timestamp = new Date(Date.now() - 2000)) {
+  return {
+    userId: uid,
+    callsign: "SGT. VARGA",
+    bestWave: 7,
+    bestScore: 12450,
+    arenaId: "citadel_atlas",
+    difficulty: "VETERAN",
+    kills: 64,
     createdAt: timestamp,
     updatedAt: timestamp,
   };
@@ -91,7 +108,7 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated user: cannot read or write player profile or mission records", async () => {
+test("Unauthenticated user: cannot read or write profiles, mission records, or horde leaderboard", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
   await assertFails(
@@ -100,32 +117,40 @@ test("Unauthenticated user: cannot read or write player profile or mission recor
   await assertFails(
     unauthDb.collection("users").doc(ALICE_UID).collection("missionRecords").get()
   );
+  await assertFails(unauthDb.collection("hordeLeaderboard").get());
+  await assertFails(
+    unauthDb.collection("hordeLeaderboard").doc(ALICE_UID).set(validHordeEntryPayload(ALICE_UID))
+  );
 });
 
-test("Authenticated owner: valid Kotlin profile create and action-based updates succeed", async () => {
+test("Authenticated owner: valid Kotlin profile create and action-based updates (Chapters 1-7 & Horde stats) succeed", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const profileRef = aliceDb.collection("users").doc(ALICE_UID);
 
   await assertSucceeds(profileRef.set(validProfilePayload(ALICE_UID)));
 
-  // Action 1: Mission progress & stats update
+  // Action 1: Mission/Horde progress & stats update up to Chapter 7
   await assertSucceeds(
     profileRef.update({
-      xp: 450,
-      level: 2,
-      tacticalCredits: 600,
-      highestUnlockedChapter: 2,
-      lastPlayedChapter: 2,
-      lastCheckpointIndex: 0,
-      completedChapters: [1],
-      unlockedWeaponIds: ["vx9_pistol", "m47_rifle", "krag12_shotgun"],
-      unlockedAchievementIds: ["ach_first_blood", "ach_ch1_clear"],
-      totalKills: 18,
-      headshots: 6,
-      coverKills: 10,
-      shotsFired: 120,
-      shotsHit: 74,
-      missionsCompleted: 1,
+      xp: 1250,
+      level: 4,
+      tacticalCredits: 980,
+      highestUnlockedChapter: 7,
+      lastPlayedChapter: 7,
+      lastCheckpointIndex: 1,
+      completedChapters: [1, 2, 3, 4, 5, 6, 7],
+      unlockedWeaponIds: ["vx9_pistol", "m47_rifle", "krag12_shotgun", "aegis_plasma"],
+      unlockedAchievementIds: ["ach_first_blood", "ach_ch7_clear", "ach_horde_wave5"],
+      totalKills: 88,
+      headshots: 24,
+      coverKills: 30,
+      shotsFired: 420,
+      shotsHit: 274,
+      missionsCompleted: 7,
+      bossDefeatedCount: 2,
+      bestHordeWave: 8,
+      bestHordeScore: 16200,
+      meleeExecutions: 12,
       updatedAt: new Date(Date.now() - 500),
     })
   );
@@ -133,8 +158,8 @@ test("Authenticated owner: valid Kotlin profile create and action-based updates 
   // Action 2: Arsenal upgrade & loadout equip
   await assertSucceeds(
     profileRef.update({
-      tacticalCredits: 400,
-      weaponDamageLevels: { vx9_pistol: 0, m47_rifle: 1 },
+      tacticalCredits: 600,
+      weaponDamageLevels: { vx9_pistol: 0, m47_rifle: 2 },
       equippedPrimaryId: "krag12_shotgun",
       updatedAt: new Date(Date.now() - 400),
     })
@@ -143,7 +168,7 @@ test("Authenticated owner: valid Kotlin profile create and action-based updates 
   // Action 3: Cosmetic store purchase & equip
   await assertSucceeds(
     profileRef.update({
-      tacticalCredits: 150,
+      tacticalCredits: 350,
       ownedSkinIds: ["armor_vanguard", "armor_obsidian", "visor_cyan", "camo_matte"],
       equippedArmorSkinId: "armor_obsidian",
       updatedAt: new Date(Date.now() - 300),
@@ -151,12 +176,20 @@ test("Authenticated owner: valid Kotlin profile create and action-based updates 
   );
 });
 
-test("Security bounds: reject ghost fields, future timestamps, immutable createdAt change, and cross-user access", async () => {
+test("Security bounds: reject ghost fields, out-of-range chapters, future timestamps, immutable createdAt change, and cross-user access", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const aliceRef = aliceDb.collection("users").doc(ALICE_UID);
 
   await assertSucceeds(aliceRef.set(validProfilePayload(ALICE_UID)));
+
+  // Reject chapter > 7
+  await assertFails(
+    aliceRef.update({
+      highestUnlockedChapter: 8,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
 
   // Ghost field / @DocumentId 'id' rejection
   await assertFails(
@@ -194,37 +227,74 @@ test("Security bounds: reject ghost fields, future timestamps, immutable created
   await assertFails(aliceDb.collection("users").get());
 });
 
-test("MissionRecords subcollection: owner CRUD & list succeed; cross-user denied", async () => {
+test("MissionRecords subcollection: owner CRUD & list for Chapters 1-7 succeed; cross-user denied", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const recordRef = aliceDb
     .collection("users")
     .doc(ALICE_UID)
     .collection("missionRecords")
-    .doc("mission_1");
+    .doc("mission_7");
 
-  await assertSucceeds(recordRef.set(validMissionRecordPayload(ALICE_UID, 1)));
+  await assertSucceeds(recordRef.set(validMissionRecordPayload(ALICE_UID, 7)));
   await assertSucceeds(
     recordRef.update({
-      bestScore: 2200,
-      bestTimeSeconds: 150,
+      bestScore: 4200,
+      bestTimeSeconds: 180,
       highestDifficultyCleared: "FRONTIER",
-      kills: 24,
-      headshots: 11,
+      kills: 34,
+      headshots: 14,
       updatedAt: new Date(Date.now() - 500),
     })
   );
 
-  // Owner list on user-scoped subcollection succeeds
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("missionRecords").get()
   );
-
-  // Cross-user get/list/update denied
   await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("missionRecords").doc("mission_1").get()
+    bobDb.collection("users").doc(ALICE_UID).collection("missionRecords").doc("mission_7").get()
   );
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).collection("missionRecords").get()
+  );
+});
+
+test("HordeLeaderboard: authenticated read allowed, owner create/update allowed, cross-user write & invalid arena denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceEntryRef = aliceDb.collection("hordeLeaderboard").doc(ALICE_UID);
+
+  // Owner creates entry
+  await assertSucceeds(aliceEntryRef.set(validHordeEntryPayload(ALICE_UID)));
+
+  // Owner updates with higher wave/score
+  await assertSucceeds(
+    aliceEntryRef.update({
+      bestWave: 11,
+      bestScore: 24900,
+      kills: 112,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Authenticated peer Bob can read & list leaderboard
+  await assertSucceeds(bobDb.collection("hordeLeaderboard").doc(ALICE_UID).get());
+  await assertSucceeds(bobDb.collection("hordeLeaderboard").get());
+
+  // Cross-user write/update/delete denied
+  await assertFails(
+    bobDb.collection("hordeLeaderboard").doc(ALICE_UID).update({
+      bestScore: 9999999,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(bobDb.collection("hordeLeaderboard").doc(ALICE_UID).delete());
+
+  // Invalid arena rejected
+  await assertFails(
+    bobDb.collection("hordeLeaderboard").doc(BOB_UID).set({
+      ...validHordeEntryPayload(BOB_UID),
+      arenaId: "hacked_arena",
+    })
   );
 });

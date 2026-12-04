@@ -34,6 +34,10 @@ service cloud.firestore {
       return val is string && val.size() <= 16 && val in ['NONE', 'RECRUIT', 'VETERAN', 'FRONTIER'];
     }
 
+    function isValidHordeArena(val) {
+      return val is string && val.size() <= 32 && val in ['sector_zero', 'forge_omega', 'citadel_atlas'];
+    }
+
     function isValidShortString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
@@ -61,8 +65,8 @@ service cloud.firestore {
         data.level is int && data.level >= 1 && data.level <= 100 &&
         isNonNegInt(data.tacticalCredits, 10000000) &&
         isValidDifficulty(data.selectedDifficulty) &&
-        data.highestUnlockedChapter is int && data.highestUnlockedChapter >= 1 && data.highestUnlockedChapter <= 5 &&
-        data.lastPlayedChapter is int && data.lastPlayedChapter >= 1 && data.lastPlayedChapter <= 5 &&
+        data.highestUnlockedChapter is int && data.highestUnlockedChapter >= 1 && data.highestUnlockedChapter <= 7 &&
+        data.lastPlayedChapter is int && data.lastPlayedChapter >= 1 && data.lastPlayedChapter <= 7 &&
         data.lastCheckpointIndex is int && data.lastCheckpointIndex >= 0 && data.lastCheckpointIndex <= 10 &&
         isBoundedIntList(data.completedChapters, 10) &&
         isBoundedStringList(data.unlockedWeaponIds, 12) &&
@@ -84,19 +88,34 @@ service cloud.firestore {
         isNonNegInt(data.shotsHit, 100000000) &&
         isNonNegInt(data.missionsCompleted, 100000) &&
         isNonNegInt(data.bossDefeatedCount, 100000) &&
+        (!('bestHordeWave' in data) || isNonNegInt(data.bestHordeWave, 10000)) &&
+        (!('bestHordeScore' in data) || isNonNegInt(data.bestHordeScore, 100000000)) &&
+        (!('meleeExecutions' in data) || isNonNegInt(data.meleeExecutions, 10000000)) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidMissionRecord(data, expectedUid) {
       return data.userId is string && data.userId.size() <= 128 && data.userId == expectedUid &&
-        data.chapterNumber is int && data.chapterNumber >= 1 && data.chapterNumber <= 5 &&
+        data.chapterNumber is int && data.chapterNumber >= 1 && data.chapterNumber <= 7 &&
         isNonNegInt(data.bestScore, 10000000) &&
         isNonNegInt(data.bestTimeSeconds, 86400) &&
         isValidClearedDifficulty(data.highestDifficultyCleared) &&
         data.completed is bool &&
         isNonNegInt(data.kills, 10000) &&
         isNonNegInt(data.headshots, 10000) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidHordeEntry(data, expectedUid) {
+      return data.userId is string && data.userId.size() <= 128 && data.userId == expectedUid &&
+        isValidShortString(data.callsign, 1, 32) &&
+        data.bestWave is int && data.bestWave >= 1 && data.bestWave <= 10000 &&
+        isNonNegInt(data.bestScore, 100000000) &&
+        isValidHordeArena(data.arenaId) &&
+        isValidDifficulty(data.difficulty) &&
+        isNonNegInt(data.kills, 1000000) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -125,6 +144,7 @@ service cloud.firestore {
           'equippedArmorSkinId', 'equippedVisorId', 'equippedWeaponCamoId',
           'unlockedAchievementIds', 'totalKills', 'headshots', 'coverKills',
           'shotsFired', 'shotsHit', 'missionsCompleted', 'bossDefeatedCount',
+          'bestHordeWave', 'bestHordeScore', 'meleeExecutions',
           'createdAt', 'updatedAt'
         ]) &&
         isValidPlayerProfile(incoming(), userId);
@@ -135,13 +155,14 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         (
-          // Action: Update campaign progress, stats, XP, credits, achievements
+          // Action: Update campaign/horde progress, stats, XP, credits, achievements
           incoming().diff(existing()).affectedKeys().hasOnly([
             'xp', 'level', 'tacticalCredits', 'selectedDifficulty',
             'highestUnlockedChapter', 'lastPlayedChapter', 'lastCheckpointIndex', 'completedChapters',
             'unlockedWeaponIds', 'unlockedAchievementIds',
             'totalKills', 'headshots', 'coverKills', 'shotsFired', 'shotsHit',
-            'missionsCompleted', 'bossDefeatedCount', 'updatedAt'
+            'missionsCompleted', 'bossDefeatedCount',
+            'bestHordeWave', 'bestHordeScore', 'meleeExecutions', 'updatedAt'
           ]) ||
           // Action: Arsenal weapon upgrade or loadout equip
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -192,6 +213,34 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(missionId);
       }
+    }
+
+    match /hordeLeaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn();
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'callsign', 'bestWave', 'bestScore', 'arenaId', 'difficulty', 'kills',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'callsign', 'bestWave', 'bestScore', 'arenaId', 'difficulty', 'kills',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidHordeEntry(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidHordeEntry(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'callsign', 'bestWave', 'bestScore', 'arenaId', 'difficulty', 'kills', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
     }
   }
 }

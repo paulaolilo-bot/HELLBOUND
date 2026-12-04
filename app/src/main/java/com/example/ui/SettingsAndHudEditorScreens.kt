@@ -203,7 +203,7 @@ fun SettingsScreen(
                             Column {
                                 Text("SUPORTE A CONTROLE BLUETOOTH ATIVO", style = MaterialTheme.typography.labelMedium, color = ShieldEmerald)
                                 Text(
-                                    "Analógicos: Mover/Mirar • L2/R2: Mirar/Atirar • A: Cobertura/Rolar • X: Recarga • Y: Trocar Arma • RB: Granada",
+                                    "Analógicos: Mover/Mirar • L2/R2: Mirar/Atirar • A: Cobertura/Rolar • X: Recarga • Y: Arma • RB: Granada • R3: Lâmina/Execução",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

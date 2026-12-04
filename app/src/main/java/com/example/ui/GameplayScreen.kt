@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.GpsFixed
@@ -83,12 +84,14 @@ import com.example.R
 import com.example.data.GameCatalog
 import com.example.data.GameSettings
 import com.example.data.GraphicsQuality
+import com.example.data.HordeOutcomePayload
 import com.example.data.HudButtonPos
 import com.example.data.HudControlId
 import com.example.data.MissionOutcomePayload
 import com.example.data.PlayerProfile
 import com.example.engine.GameEngine
 import com.example.engine.GameGLRenderer
+import com.example.engine.GameMode
 import com.example.engine.GamepadInputBridge
 import com.example.engine.HudSnapshot
 import com.example.engine.MissionEndState
@@ -110,12 +113,15 @@ import kotlin.math.sqrt
 fun GameplayScreen(
     chapterNumber: Int,
     initialCheckpoint: Int,
+    gameMode: GameMode = GameMode.CAMPAIGN,
+    hordeArenaId: String = "sector_zero",
     profile: PlayerProfile,
     settings: GameSettings,
     newlyUnlockedAchievements: List<String>,
     onUpdateSettings: ((GameSettings) -> GameSettings) -> Unit,
     onCheckpointReached: (Int) -> Unit,
     onMissionEnded: (MissionOutcomePayload) -> Unit,
+    onHordeEnded: (HordeOutcomePayload) -> Unit = {},
     onLaunchNextChapter: (Int) -> Unit,
     onExitToMenu: () -> Unit
 ) {
@@ -126,14 +132,18 @@ fun GameplayScreen(
     var hud by remember { mutableStateOf(HudSnapshot()) }
     var isPaused by remember { mutableStateOf(false) }
 
-    val engine = remember(chapterNumber, initialCheckpoint) {
+    val engine = remember(chapterNumber, initialCheckpoint, gameMode, hordeArenaId) {
         GameEngine(
             chapterNumber = chapterNumber,
             profile = profile,
             initialCheckpoint = initialCheckpoint,
+            gameMode = gameMode,
+            hordeArenaId = hordeArenaId,
+            playIntroCutscene = true,
             onAudioCue = { cue -> audioEngine.playCue(cue) },
             onCheckpointReached = onCheckpointReached,
-            onMissionEnded = onMissionEnded
+            onMissionEnded = onMissionEnded,
+            onHordeEnded = onHordeEnded
         )
     }
 
@@ -158,7 +168,9 @@ fun GameplayScreen(
     }
 
     BackHandler {
-        if (hud.missionEndState == MissionEndState.PLAYING) {
+        if (hud.cutsceneActive) {
+            engine.skipCutscene()
+        } else if (hud.missionEndState == MissionEndState.PLAYING) {
             isPaused = !isPaused
         } else {
             onExitToMenu()
@@ -198,7 +210,7 @@ fun GameplayScreen(
         )
 
         // 2. Right-side drag-to-aim 3D camera gesture area
-        if (!isPaused && hud.missionEndState == MissionEndState.PLAYING) {
+        if (!isPaused && !hud.cutsceneActive && !hud.hordeIntermissionActive && hud.missionEndState == MissionEndState.PLAYING) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -213,17 +225,29 @@ fun GameplayScreen(
             )
         }
 
-        // 3. Center Reticle, Hitmarker & Directional Damage Arcs
-        TacticalReticleAndDamageOverlay(hud = hud)
+        // 3. Sniper Optical Scope OR Center Reticle, Hitmarker & Directional Damage Arcs
+        if (!hud.cutsceneActive && hud.missionEndState == MissionEndState.PLAYING) {
+            if (hud.isSniperScopeActive) {
+                SniperScopeOverlay(hud = hud)
+            } else {
+                TacticalReticleAndDamageOverlay(hud = hud)
+            }
+        }
 
-        // 4. Top Tactical Telemetry & Boss Bar
+        // 3B. DBNO (Downed But Not Out) Revive Overlay
+        if (hud.isDowned && !hud.cutsceneActive && hud.missionEndState == MissionEndState.PLAYING) {
+            DownedDbnoOverlay(hud = hud)
+        }
+
+        // 4. Top Tactical Telemetry & Boss Bar (hidden during intro cutscene)
+        if (!hud.cutsceneActive) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 14.dp, vertical = 8.dp)
         ) {
-            // Top-Left: Radar + Shield/HP/Stamina
+            // Top-Left: Radar + Shield/HP/Stamina + Ally Squadmate Status
             Row(
                 modifier = Modifier.align(Alignment.TopStart),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -231,49 +255,54 @@ fun GameplayScreen(
             ) {
                 TacticalMiniRadar(blips = hud.radarBlips)
 
-                Surface(
-                    color = TacticalSteel.copy(alpha = 0.80f),
-                    border = BorderStroke(1.dp, ArmorBorder),
-                    shape = MaterialTheme.shapes.extraSmall
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).width(156.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("ESCUDO", style = MaterialTheme.typography.labelSmall, color = HudCyan)
-                            Text("${hud.shield}/${hud.maxShield}", style = MaterialTheme.typography.labelSmall, color = HudCyan)
-                        }
-                        LinearProgressIndicator(
-                            progress = { hud.shield.toFloat() / hud.maxShield.coerceAtLeast(1) },
-                            modifier = Modifier.fillMaxWidth().height(5.dp),
-                            color = HudCyan,
-                            trackColor = ArmorBorder
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("SAÚDE", style = MaterialTheme.typography.labelSmall, color = if (hud.hp < 35) CrimsonImpact else ShieldEmerald)
-                            Text("${hud.hp}/${hud.maxHp}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
-                        }
-                        LinearProgressIndicator(
-                            progress = { hud.hp.toFloat() / hud.maxHp.coerceAtLeast(1) },
-                            modifier = Modifier.fillMaxWidth().height(6.dp),
-                            color = if (hud.hp < 35) CrimsonImpact else ShieldEmerald,
-                            trackColor = ArmorBorder
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            val posture = when {
-                                hud.isInCover -> "EM COBERTURA"
-                                hud.isCrouching -> "AGACHADO"
-                                hud.isSprinting -> "SPRINT"
-                                else -> "EM COMBATE"
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Surface(
+                        color = TacticalSteel.copy(alpha = 0.80f),
+                        border = BorderStroke(1.dp, ArmorBorder),
+                        shape = MaterialTheme.shapes.extraSmall
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).width(156.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("ESCUDO", style = MaterialTheme.typography.labelSmall, color = HudCyan)
+                                Text("${hud.shield}/${hud.maxShield}", style = MaterialTheme.typography.labelSmall, color = HudCyan)
                             }
-                            Text(posture, style = MaterialTheme.typography.labelSmall, color = if (hud.isInCover) HudCyan else MilitaryAmber)
-                            Text("EST ${hud.stamina}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            LinearProgressIndicator(
+                                progress = { hud.shield.toFloat() / hud.maxShield.coerceAtLeast(1) },
+                                modifier = Modifier.fillMaxWidth().height(5.dp),
+                                color = HudCyan,
+                                trackColor = ArmorBorder
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("SAÚDE", style = MaterialTheme.typography.labelSmall, color = if (hud.hp < 35) CrimsonImpact else ShieldEmerald)
+                                Text("${hud.hp}/${hud.maxHp}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                            LinearProgressIndicator(
+                                progress = { hud.hp.toFloat() / hud.maxHp.coerceAtLeast(1) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp),
+                                color = if (hud.hp < 35) CrimsonImpact else ShieldEmerald,
+                                trackColor = ArmorBorder
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                val posture = when {
+                                    hud.isDowned -> "ABATIDO"
+                                    hud.isInCover -> "EM COBERTURA"
+                                    hud.isCrouching -> "AGACHADO"
+                                    hud.isSprinting -> "SPRINT"
+                                    else -> "EM COMBATE"
+                                }
+                                Text(posture, style = MaterialTheme.typography.labelSmall, color = if (hud.isDowned) CrimsonImpact else if (hud.isInCover) HudCyan else MilitaryAmber)
+                                Text("EST ${hud.stamina}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
+
+                    AllySquadStatusPill(hud = hud)
                 }
             }
 
-            // Top-Center: Active Objective + Boss Health Bar + Alerts
+            // Top-Center: Active Objective + Horde Telemetry + Boss Health Bar + Alerts
             Column(
                 modifier = Modifier.align(Alignment.TopCenter),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -290,6 +319,11 @@ fun GameplayScreen(
                         Text(hud.objectiveText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
                         Text("${hud.chapterTitle}  •  ${hud.objectiveProgress}", style = MaterialTheme.typography.labelSmall, color = MilitaryAmber)
                     }
+                }
+
+                if (hud.gameMode == GameMode.HORDE) {
+                    Spacer(Modifier.height(5.dp))
+                    HordeStatusPill(hud = hud)
                 }
 
                 // Boss Health Bar with Phase Indicators
@@ -422,13 +456,31 @@ fun GameplayScreen(
                 }
             }
         }
+        }
+
+        // 4B. 3D Intro Cutscene Letterbox Overlay
+        if (hud.cutsceneActive && !isPaused && hud.missionEndState == MissionEndState.PLAYING) {
+            CutsceneLetterboxOverlay(
+                hud = hud,
+                onSkip = { engine.skipCutscene() }
+            )
+        }
 
         // 5. Customizable Touchscreen Controls Layer
-        if (!isPaused && hud.missionEndState == MissionEndState.PLAYING) {
+        if (!isPaused && !hud.cutsceneActive && !hud.hordeIntermissionActive && hud.missionEndState == MissionEndState.PLAYING) {
             TouchControlsLayer(
                 engine = engine,
                 hud = hud,
                 settings = settings
+            )
+        }
+
+        // 5B. Horde Intermission Fortification Shop Overlay
+        if (hud.hordeIntermissionActive && !isPaused && !hud.cutsceneActive && hud.missionEndState == MissionEndState.PLAYING) {
+            HordeIntermissionShopOverlay(
+                hud = hud,
+                onBuyItem = { itemType -> engine.purchaseHordeItem(itemType) },
+                onSkipIntermission = { engine.skipHordeIntermission() }
             )
         }
 
@@ -453,7 +505,7 @@ fun GameplayScreen(
             )
         }
 
-        // 7. Victory / Defeat Overlay
+        // 7. Victory / Defeat / Horde Summary Overlay
         if (hud.missionEndState != MissionEndState.PLAYING) {
             MissionEndOverlay(
                 hud = hud,
@@ -461,7 +513,7 @@ fun GameplayScreen(
                 onRespawnCheckpoint = { engine.respawnAtCheckpoint() },
                 onRestartMission = { engine.restartMissionFull() },
                 onNextMission = {
-                    val next = (chapterNumber + 1).coerceAtMost(5)
+                    val next = (chapterNumber + 1).coerceAtMost(7)
                     onLaunchNextChapter(next)
                 },
                 onExitHq = onExitToMenu
@@ -539,8 +591,9 @@ private fun TouchControlsLayer(
             onTap = { engine.input.aiming = !engine.input.aiming }
         )
 
-        // Cover / Switch Cover / Combat Roll Button
+        // Cover / Vault / Switch Cover / Combat Roll Button
         val coverLabel = when {
+            hud.canVaultCover -> "SALTAR"
             hud.canSwitchCover -> "TROCAR"
             hud.isInCover -> "SAIR"
             hud.canSnapCover -> "COBERT."
@@ -549,14 +602,34 @@ private fun TouchControlsLayer(
         HudTapButton(
             label = coverLabel,
             icon = Icons.Filled.Shield,
-            accent = if (hud.isInCover || hud.canSnapCover) HudCyan else MilitaryAmber,
+            accent = if (hud.canVaultCover) ShieldEmerald else if (hud.isInCover || hud.canSnapCover) HudCyan else MilitaryAmber,
             sizeDp = 62.dp * scale,
             pos = posOf(HudControlId.COVER),
             widthPx = widthPx,
             heightPx = heightPx,
             cd = stringResource(R.string.cd_cover_button),
             testTag = "hud_cover_button",
-            onTap = { engine.input.coverPressed = true }
+            onTap = {
+                if (hud.canVaultCover) {
+                    engine.tryVaultCover()
+                } else {
+                    engine.input.coverPressed = true
+                }
+            }
+        )
+
+        // Melee / Lethal Execution Button
+        HudTapButton(
+            label = if (hud.canExecuteEnemy) "EXEC!" else "LÂMINA",
+            icon = Icons.Filled.Bolt,
+            accent = if (hud.canExecuteEnemy) MilitaryAmber else CrimsonImpact,
+            sizeDp = (if (hud.canExecuteEnemy) 60.dp else 52.dp) * scale,
+            pos = posOf(HudControlId.MELEE),
+            widthPx = widthPx,
+            heightPx = heightPx,
+            cd = stringResource(R.string.cd_melee_button),
+            testTag = "hud_melee_button",
+            onTap = { engine.input.meleePressed = true }
         )
 
         // Reload / Active Reload Button
@@ -615,18 +688,28 @@ private fun TouchControlsLayer(
             onTap = { engine.input.switchWeaponPressed = true }
         )
 
-        // Grenade Button
-        HudTapButton(
-            label = "GR ${hud.grenades}",
+        // Hold-to-Aim 3D Arc Grenade Button
+        HudHoldButton(
+            label = if (hud.isHoldingGrenade) "SOLTAR" else "GR ${hud.grenades}",
             icon = null,
-            accent = if (hud.grenades > 0) ShieldEmerald else ArmorBorder,
+            accent = if (hud.isHoldingGrenade) MilitaryAmber else if (hud.grenades > 0) ShieldEmerald else ArmorBorder,
+            active = hud.isHoldingGrenade,
             sizeDp = 52.dp * scale,
             pos = posOf(HudControlId.GRENADE),
             widthPx = widthPx,
             heightPx = heightPx,
             cd = stringResource(R.string.cd_grenade_button),
             testTag = "hud_grenade_button",
-            onTap = { engine.input.grenadePressed = true }
+            onPressChange = { pressed ->
+                if (pressed) {
+                    if (hud.grenades > 0) engine.input.grenadeHolding = true
+                } else {
+                    if (engine.input.grenadeHolding) {
+                        engine.input.grenadeHolding = false
+                        engine.input.grenadePressed = true
+                    }
+                }
+            }
         )
 
         // Contextual Interact Button (lights up when near Ammo, Medkit, Terminal or Extraction)
@@ -884,11 +967,12 @@ private fun TacticalMiniRadar(blips: List<com.example.engine.RadarBlip>) {
             val bx = cx + b.relX * r
             val by = cy + b.relZ * r
             val color = when {
+                b.isAlly -> ShieldEmerald
                 b.isObjective -> MilitaryAmber
                 b.isBoss -> Color.Magenta
                 else -> CrimsonImpact
             }
-            drawCircle(color, radius = if (b.isBoss) 5.5f else 3.8f, center = Offset(bx, by))
+            drawCircle(color, radius = if (b.isBoss) 5.5f else if (b.isAlly) 4.4f else 3.8f, center = Offset(bx, by))
         }
     }
 }
@@ -1006,8 +1090,9 @@ private fun MissionEndOverlay(
     onNextMission: () -> Unit,
     onExitHq: () -> Unit
 ) {
+    val isHorde = hud.gameMode == GameMode.HORDE
     val isVictory = hud.missionEndState == MissionEndState.VICTORY
-    val accent = if (isVictory) ShieldEmerald else CrimsonImpact
+    val accent = if (isHorde) MilitaryAmber else if (isVictory) ShieldEmerald else CrimsonImpact
 
     Box(
         modifier = Modifier.fillMaxSize().background(AbyssalGraphite.copy(alpha = 0.88f)),
@@ -1017,7 +1102,7 @@ private fun MissionEndOverlay(
             color = TacticalSteel,
             border = BorderStroke(2.dp, accent),
             shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth(0.66f)
+            modifier = Modifier.fillMaxWidth(0.70f)
         ) {
             Column(
                 modifier = Modifier.padding(22.dp),
@@ -1025,20 +1110,35 @@ private fun MissionEndOverlay(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = if (isVictory) stringResource(R.string.mission_victory_title) else stringResource(R.string.mission_defeat_title),
+                    text = when {
+                        isHorde -> "HORDA ENCERRADA — ONDA ${hud.hordeWave}"
+                        isVictory -> stringResource(R.string.mission_victory_title)
+                        else -> stringResource(R.string.mission_defeat_title)
+                    },
                     style = MaterialTheme.typography.displayMedium,
                     color = accent
                 )
                 Text(hud.chapterTitle, style = MaterialTheme.typography.titleMedium, color = MilitaryAmber)
 
+                if (isHorde) {
+                    Text(
+                        text = "RECORDE SINCRONIZADO COM O RANKING GLOBAL NA NUVEM",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ShieldEmerald
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
+                    if (isHorde) {
+                        EndStatBox("ONDA", "${hud.hordeWave}")
+                        EndStatBox("PONTOS", "${hud.score}")
+                    }
                     EndStatBox("ABATES", "${hud.kills}")
+                    EndStatBox("EXECUÇÕES", "${hud.meleeExecutions}")
                     EndStatBox("CABEÇA", "${hud.headshots}")
-                    EndStatBox("COBERTURA", "${hud.coverKills}")
-                    EndStatBox("TEMPO", "${hud.elapsedSec}s")
                     EndStatBox("RECOMPENSA", "+${hud.xpEarned} XP / +${hud.creditsEarned} CR")
                 }
 
@@ -1063,7 +1163,15 @@ private fun MissionEndOverlay(
                 }
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (isVictory && hud.chapterNumber < 5) {
+                    if (isHorde) {
+                        Button(
+                            onClick = onRestartMission,
+                            colors = ButtonDefaults.buttonColors(containerColor = MilitaryAmber, contentColor = AbyssalGraphite),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("restart_horde_button")
+                        ) {
+                            Text("NOVA HORDA", style = MaterialTheme.typography.labelLarge)
+                        }
+                    } else if (isVictory && hud.chapterNumber < 7) {
                         Button(
                             onClick = onNextMission,
                             colors = ButtonDefaults.buttonColors(containerColor = MilitaryAmber, contentColor = AbyssalGraphite),

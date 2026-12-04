@@ -31,4 +31,7 @@
     <string name="cd_grenade_button">Lançar granada tática</string>
     <string name="cd_interact_button">Interagir com objeto</string>
     <string name="cd_crouch_button">Agachar ou levantar</string>
+    <string name="cd_melee_button">Golpe corpo a corpo ou execução tática</string>
+    <string name="cd_skip_cutscene">Pular cena cinematográfica</string>
+    <string name="menu_horde">Modo Horda: Sobrevivência</string>
 </resources>

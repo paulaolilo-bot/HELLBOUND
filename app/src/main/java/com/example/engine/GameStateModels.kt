@@ -4,6 +4,11 @@ import com.example.data.EnemyClass
 import com.example.data.RadioDialogue
 import com.example.data.WeaponSpec
 
+enum class GameMode {
+    CAMPAIGN,
+    HORDE
+}
+
 enum class PlayerAnimState {
     IDLE,
     WALK,
@@ -14,8 +19,12 @@ enum class PlayerAnimState {
     COVER_MOVE,
     COVER_PEEK_TOP,
     COVER_PEEK_SIDE,
+    VAULT,
+    MELEE,
+    EXECUTION,
     ROLL,
     RELOAD,
+    DOWNED,
     DEAD
 }
 
@@ -28,6 +37,13 @@ enum class EnemyAiState {
     CHASE,
     RETREAT,
     STAGGER
+}
+
+enum class AllyAiState {
+    FOLLOW,
+    COVER_FIRE,
+    REVIVING_PLAYER,
+    DOWNED
 }
 
 data class WeaponRuntimeState(
@@ -69,6 +85,22 @@ data class PlayerState(
     var coverDashTimer: Float = 0f,
     var coverDashTargetX: Float = 0f,
     var coverDashTargetZ: Float = 0f,
+    // Cover Vault / Mantle arc state
+    var vaultTimer: Float = 0f,
+    var vaultTotal: Float = 0.38f,
+    var vaultStartX: Float = 0f,
+    var vaultStartZ: Float = 0f,
+    var vaultEndX: Float = 0f,
+    var vaultEndZ: Float = 0f,
+    // Melee & Execution state
+    var meleeTimer: Float = 0f,
+    var meleeCooldown: Float = 0f,
+    var executionTimer: Float = 0f,
+    // DBNO (Downed But Not Out) Revive state
+    var downed: Boolean = false,
+    var bleedoutTimer: Float = 0f,
+    var revivesRemaining: Int = 2,
+    var reviveProgress: Float = 0f,
     var rollTimer: Float = 0f,
     var rollDirX: Float = 0f,
     var rollDirZ: Float = -1f,
@@ -76,12 +108,65 @@ data class PlayerState(
     var reloadTotal: Float = 1.8f,
     var activeReloadAttempted: Boolean = false,
     var activeReloadBuffTimer: Float = 0f,
+    var hordeDamageBuffTimer: Float = 0f,
     var fireCooldown: Float = 0f,
     var recoilPitchOffset: Float = 0f,
     var animState: PlayerAnimState = PlayerAnimState.IDLE,
     var animTime: Float = 0f,
     var muzzleFlashTimer: Float = 0f,
     var dead: Boolean = false
+)
+
+data class AllyEntity(
+    val name: String = "CB. MARCUS REYES",
+    var x: Float = -2.4f,
+    var y: Float = 0f,
+    var z: Float = 27.5f,
+    var yawDeg: Float = 0f,
+    var hp: Float = 135f,
+    val maxHp: Float = 135f,
+    var shield: Float = 65f,
+    val maxShield: Float = 65f,
+    var aiState: AllyAiState = AllyAiState.FOLLOW,
+    var fireCooldown: Float = 0.6f,
+    var muzzleFlashTimer: Float = 0f,
+    var animTime: Float = 0f,
+    var downedTimer: Float = 0f,
+    var timeSinceDamaged: Float = 5f
+)
+
+data class TurretEntity(
+    val id: Int,
+    var x: Float,
+    var z: Float,
+    var yawDeg: Float = 0f,
+    var hp: Float = 240f,
+    val maxHp: Float = 240f,
+    var ammo: Int = 120,
+    var fireCooldown: Float = 0f,
+    var muzzleFlashTimer: Float = 0f,
+    var alive: Boolean = true
+)
+
+data class WeatherParticle(
+    var x: Float,
+    var y: Float,
+    var z: Float,
+    var vx: Float,
+    var vy: Float,
+    var vz: Float,
+    var length: Float
+)
+
+data class CutsceneState(
+    var active: Boolean = false,
+    var elapsedSec: Float = 0f,
+    var durationSec: Float = 4.6f,
+    var titleText: String = "",
+    var subtitleText: String = "",
+    var startEye: Vec3 = Vec3(0f, 8f, 10f),
+    var endEye: Vec3 = Vec3(0f, 3f, 28f),
+    var lookTarget: Vec3 = Vec3(0f, 1.5f, 0f)
 )
 
 data class EnemyEntity(
@@ -110,6 +195,9 @@ data class EnemyEntity(
     var bossCoreExposed: Boolean = false,
     var alive: Boolean = true
 ) {
+    val isBoss: Boolean
+        get() = archetype == EnemyClass.COLOSSUS_BOSS || archetype == EnemyClass.LEVIATHAN_BOSS
+
     val radius: Float
         get() = when (archetype) {
             EnemyClass.SKITTERER -> 0.55f
@@ -118,6 +206,7 @@ data class EnemyEntity(
             EnemyClass.ARTIFICER -> 0.72f
             EnemyClass.JUGGERNAUT -> 0.92f
             EnemyClass.COLOSSUS_BOSS -> 2.15f
+            EnemyClass.LEVIATHAN_BOSS -> 2.05f
         }
 
     val height: Float
@@ -128,6 +217,7 @@ data class EnemyEntity(
             EnemyClass.ARTIFICER -> 2.05f
             EnemyClass.JUGGERNAUT -> 2.45f
             EnemyClass.COLOSSUS_BOSS -> 4.90f
+            EnemyClass.LEVIATHAN_BOSS -> 5.20f
         }
 }
 
@@ -177,7 +267,8 @@ data class RadarBlip(
     val relX: Float,
     val relZ: Float,
     val isBoss: Boolean,
-    val isObjective: Boolean
+    val isObjective: Boolean,
+    val isAlly: Boolean = false
 )
 
 enum class AudioCue {
@@ -197,7 +288,12 @@ enum class AudioCue {
     PLAYER_DAMAGED,
     ENEMY_ROAR,
     OBJECTIVE_COMPLETE,
-    FOOTSTEP
+    FOOTSTEP,
+    MELEE_SLASH,
+    EXECUTION_IMPACT,
+    VAULT_LEAP,
+    REVIVE_COMPLETE,
+    TURRET_SHOT
 }
 
 class InputCommandState {
@@ -206,6 +302,7 @@ class InputCommandState {
     @Volatile var firing: Boolean = false
     @Volatile var aiming: Boolean = false
     @Volatile var sprinting: Boolean = false
+    @Volatile var grenadeHolding: Boolean = false
     @Volatile private var pendingLookYaw: Float = 0f
     @Volatile private var pendingLookPitch: Float = 0f
     @Volatile var coverPressed: Boolean = false
@@ -213,6 +310,7 @@ class InputCommandState {
     @Volatile var reloadPressed: Boolean = false
     @Volatile var switchWeaponPressed: Boolean = false
     @Volatile var grenadePressed: Boolean = false
+    @Volatile var meleePressed: Boolean = false
     @Volatile var interactPressed: Boolean = false
 
     @Synchronized
@@ -237,6 +335,7 @@ enum class MissionEndState {
 }
 
 data class HudSnapshot(
+    val gameMode: GameMode = GameMode.CAMPAIGN,
     val chapterNumber: Int = 1,
     val chapterTitle: String = "A QUEDA",
     val objectiveText: String = "",
@@ -246,6 +345,7 @@ data class HudSnapshot(
     val shield: Int = 60,
     val maxShield: Int = 60,
     val stamina: Int = 100,
+    val weaponId: String = "m47_rifle",
     val weaponName: String = "M47 Vanguarda",
     val weaponCategory: String = "Rifle de Assalto",
     val ammoInMag: Int = 32,
@@ -258,12 +358,37 @@ data class HudSnapshot(
     val activeReloadWindowEnd: Float = 0.72f,
     val activeReloadBuffActive: Boolean = false,
     val isAiming: Boolean = false,
+    val isSniperScopeActive: Boolean = false,
+    val rangefinderMeters: Int = 0,
     val isInCover: Boolean = false,
+    val canVaultCover: Boolean = false,
+    val canExecuteEnemy: Boolean = false,
     val isCrouching: Boolean = false,
     val isSprinting: Boolean = false,
     val canSnapCover: Boolean = false,
     val canSwitchCover: Boolean = false,
+    val isHoldingGrenade: Boolean = false,
     val interactPrompt: String? = null,
+    // DBNO & AI Squadmate status
+    val isDowned: Boolean = false,
+    val bleedoutSecondsLeft: Int = 0,
+    val reviveProgress: Float = 0f,
+    val revivesRemaining: Int = 2,
+    val allyName: String = "CB. REYES",
+    val allyHpFraction: Float = 1f,
+    val allyDowned: Boolean = false,
+    val allyStatusText: String = "EM FORMAÇÃO",
+    // Cutscene state
+    val cutsceneActive: Boolean = false,
+    val cutsceneTitle: String = "",
+    val cutsceneSubtitle: String = "",
+    // Horde mode telemetry
+    val hordeWave: Int = 1,
+    val hordeScrap: Int = 0,
+    val hordeIntermissionActive: Boolean = false,
+    val hordeIntermissionSec: Int = 0,
+    val hordeTurretsActive: Int = 0,
+    val hordeDamageBuffActive: Boolean = false,
     val crosshairSpread: Float = 1f,
     val targetUnderCrosshair: Boolean = false,
     val hitMarkerTimer: Float = 0f,
@@ -280,6 +405,7 @@ data class HudSnapshot(
     val kills: Int = 0,
     val headshots: Int = 0,
     val coverKills: Int = 0,
+    val meleeExecutions: Int = 0,
     val score: Int = 0,
     val elapsedSec: Int = 0,
     val fps: Int = 60,

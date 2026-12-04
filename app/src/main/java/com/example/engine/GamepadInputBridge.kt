@@ -51,7 +51,10 @@ object GamepadInputBridge {
             return false
         }
         return when (keyCode) {
-            KeyEvent.KEYCODE_BUTTON_A -> { engine.input.coverPressed = true; true }
+            KeyEvent.KEYCODE_BUTTON_A -> {
+                if (engine.cutscene.active) engine.skipCutscene() else engine.input.coverPressed = true
+                true
+            }
             KeyEvent.KEYCODE_BUTTON_B -> { engine.input.crouchPressed = true; true }
             KeyEvent.KEYCODE_BUTTON_X -> { engine.input.reloadPressed = true; true }
             KeyEvent.KEYCODE_BUTTON_Y -> { engine.input.switchWeaponPressed = true; true }
@@ -59,7 +62,8 @@ object GamepadInputBridge {
             KeyEvent.KEYCODE_BUTTON_L1 -> { engine.input.sprinting = true; true }
             KeyEvent.KEYCODE_BUTTON_R2 -> { engine.input.firing = true; true }
             KeyEvent.KEYCODE_BUTTON_L2 -> { engine.input.aiming = true; true }
-            KeyEvent.KEYCODE_BUTTON_THUMBR, KeyEvent.KEYCODE_DPAD_UP -> { engine.input.interactPressed = true; true }
+            KeyEvent.KEYCODE_BUTTON_THUMBR -> { engine.input.meleePressed = true; true }
+            KeyEvent.KEYCODE_DPAD_UP -> { engine.input.interactPressed = true; true }
             KeyEvent.KEYCODE_BUTTON_START -> { engine.paused = !engine.paused; true }
             else -> false
         }

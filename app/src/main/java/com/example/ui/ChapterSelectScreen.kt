@@ -1,6 +1,11 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -65,7 +70,7 @@ fun ChapterSelectScreen(
 ) {
     BackHandler(onBack = onBack)
 
-    var selectedNum by remember { mutableIntStateOf(profile.lastPlayedChapter.toInt().coerceIn(1, 5)) }
+    var selectedNum by remember { mutableIntStateOf(profile.lastPlayedChapter.toInt().coerceIn(1, 7)) }
     val selectedChapter = GameCatalog.chapterByNumber(selectedNum)
     val isUnlocked = selectedNum <= profile.highestUnlockedChapter.toInt()
     val record = records.firstOrNull { it.chapterNumber.toInt() == selectedNum }
@@ -180,37 +185,66 @@ fun ChapterSelectScreen(
                         .padding(18.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
-                        Text("${selectedChapter.code} // ${selectedChapter.locationLabel.uppercase()}", style = MaterialTheme.typography.labelMedium, color = HudCyan)
-                        Spacer(Modifier.height(4.dp))
-                        Text(selectedChapter.title, style = MaterialTheme.typography.displayMedium, color = MilitaryAmber)
-                        Spacer(Modifier.height(10.dp))
-                        Text(selectedChapter.synopsis, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                        Spacer(Modifier.height(10.dp))
-
-                        Surface(
-                            color = ElevatedPanel,
-                            border = BorderStroke(1.dp, ArmorBorder),
-                            shape = MaterialTheme.shapes.extraSmall
-                        ) {
-                            Text(
-                                text = selectedChapter.briefingQuote,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-
-                        Spacer(Modifier.height(12.dp))
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            StatMiniChip("RECOMPENSA", "+${selectedChapter.completionXp} XP / +${selectedChapter.completionCredits} CR", MilitaryAmber)
-                            if (selectedChapter.unlockWeaponId != null) {
-                                val wName = GameCatalog.weaponById(selectedChapter.unlockWeaponId).name
-                                StatMiniChip("DESBLOQUEIA", wName, HudCyan)
+                    AnimatedContent(
+                        targetState = selectedChapter,
+                        transitionSpec = { (fadeIn() + slideInVertically { it / 12 }).togetherWith(fadeOut()) },
+                        label = "chapterBriefingAnim"
+                    ) { chap ->
+                        val chapRecord = records.firstOrNull { it.chapterNumber.toInt() == chap.chapterNumber }
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${chap.code} // ${chap.locationLabel.uppercase()}", style = MaterialTheme.typography.labelMedium, color = HudCyan)
+                                Surface(
+                                    color = ElevatedPanel,
+                                    border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.6f)),
+                                    shape = MaterialTheme.shapes.extraSmall
+                                ) {
+                                    Text(
+                                        text = "CLIMA: ${chap.biome.weather.labelPt.uppercase()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = HudCyan,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
-                            if (record != null && record.completed) {
-                                StatMiniChip("RECORDE", "${record.bestScore} PTS • ${record.bestTimeSeconds}s", ShieldEmerald)
+                            Spacer(Modifier.height(4.dp))
+                            Text(chap.title, style = MaterialTheme.typography.displayMedium, color = MilitaryAmber)
+                            Spacer(Modifier.height(10.dp))
+                            Text(chap.synopsis, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                            Spacer(Modifier.height(10.dp))
+
+                            Surface(
+                                color = ElevatedPanel,
+                                border = BorderStroke(1.dp, ArmorBorder),
+                                shape = MaterialTheme.shapes.extraSmall
+                            ) {
+                                Text(
+                                    text = chap.briefingQuote,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+
+                            Spacer(Modifier.height(12.dp))
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                StatMiniChip("RECOMPENSA", "+${chap.completionXp} XP / +${chap.completionCredits} CR", MilitaryAmber)
+                                if (chap.unlockWeaponId != null) {
+                                    val wName = GameCatalog.weaponById(chap.unlockWeaponId).name
+                                    StatMiniChip("DESBLOQUEIA", wName, HudCyan)
+                                }
+                                if (chap.chapterNumber == 5 || chap.chapterNumber == 7) {
+                                    val bossLabel = if (chap.chapterNumber == 5) "Colosso do Abismo" else "Matriarca Leviatã"
+                                    StatMiniChip("CHEFE ALFA", bossLabel, MilitaryAmber)
+                                }
+                                if (chapRecord != null && chapRecord.completed) {
+                                    StatMiniChip("RECORDE", "${chapRecord.bestScore} PTS • ${chapRecord.bestTimeSeconds}s", ShieldEmerald)
+                                }
                             }
                         }
                     }

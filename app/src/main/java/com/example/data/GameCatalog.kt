@@ -49,8 +49,39 @@ enum class EnemyClass(
     JUGGERNAUT("Brutamontes Blindado", 240f, 2.3f, 24f, 14f, 1.85f, false, 0.55f, 120, 65),
     STALKER("Espectro Sombrio", 85f, 5.9f, 18f, 3.0f, 0.95f, false, 1.0f, 80, 42),
     ARTIFICER("Artífice Ácido", 130f, 2.6f, 22f, 32f, 2.6f, true, 0.85f, 95, 50),
-    COLOSSUS_BOSS("Colosso do Abismo", 1400f, 2.4f, 28f, 34f, 1.4f, false, 0.65f, 600, 350)
+    COLOSSUS_BOSS("Colosso do Abismo", 1400f, 2.4f, 28f, 34f, 1.4f, false, 0.65f, 600, 350),
+    LEVIATHAN_BOSS("Matriarca Leviatã", 1650f, 3.1f, 30f, 38f, 1.25f, false, 0.72f, 750, 450)
 }
+
+enum class WeatherType(val labelPt: String) {
+    RAIN("Chuva Tática"),
+    STORM_RAIN("Tempestade Orbital"),
+    SPORES("Esporos Bioluminescentes"),
+    ASH_EMBERS("Cinzas e Brasas")
+}
+
+data class HordeArenaSpec(
+    val id: String,
+    val name: String,
+    val location: String,
+    val description: String,
+    val chapterBlueprint: Int
+)
+
+enum class HordeShopItemType {
+    AMMO_REFILL,
+    MEDKIT_SHIELD,
+    SENTRY_TURRET,
+    DAMAGE_OVERCHARGE,
+    REVIVE_ALLY
+}
+
+data class HordeShopItem(
+    val type: HordeShopItemType,
+    val title: String,
+    val description: String,
+    val scrapCost: Int
+)
 
 enum class DifficultyLevel(
     val labelPt: String,
@@ -105,7 +136,9 @@ data class ChapterBiomePalette(
     val wallRgb: FloatArray,
     val coverRgb: FloatArray,
     val accentGlowRgb: FloatArray,
-    val fogDensity: Float
+    val fogDensity: Float,
+    val weather: WeatherType = WeatherType.RAIN,
+    val wetness: Float = 0.35f
 )
 
 data class ChapterSpec(
@@ -408,7 +441,46 @@ object GameCatalog {
         AchievementSpec("ach_ch4_clear", "Verdade Oculta", "Conclua a Missão 04 — A Origem.", 240),
         AchievementSpec("ach_boss_slayer", "Caçador de Titãs", "Derrote o Colosso do Abismo na Missão 05.", 400),
         AchievementSpec("ach_arsenal_pro", "Armeiro da Vanguarda", "Desbloqueie 4 ou mais armas no Arsenal.", 180),
-        AchievementSpec("ach_veteran_50", "Muralha de Aço", "Alcance 50 eliminações acumuladas na campanha.", 220)
+        AchievementSpec("ach_veteran_50", "Muralha de Aço", "Alcance 50 eliminações acumuladas na campanha.", 220),
+        AchievementSpec("ach_ch6_clear", "Fogo na Fundição", "Conclua a Missão 06 — Forja Ômega.", 280),
+        AchievementSpec("ach_ch7_clear", "Guardião de Atlas", "Conclua a Missão 07 — Cidadela Atlas.", 360),
+        AchievementSpec("ach_leviathan_slayer", "Algoz da Matriarca", "Derrote a Matriarca Leviatã na Cidadela Atlas.", 450),
+        AchievementSpec("ach_horde_wave5", "Linha Inquebrável", "Sobreviva até a Onda 5 no Modo Horda.", 250),
+        AchievementSpec("ach_executioner", "Lâmina da Fronteira", "Realize 5 execuções corpo a corpo em combate.", 200)
+    )
+
+    val hordeArenas: List<HordeArenaSpec> = listOf(
+        HordeArenaSpec(
+            id = "sector_zero",
+            name = "Avenida Setor Zero",
+            location = "Cidade Destruída",
+            description = "Ruínas urbanas sob chuva pesada com trincheiras em zigue-zague e corredores de flanco.",
+            chapterBlueprint = 1
+        ),
+        HordeArenaSpec(
+            id = "forge_omega",
+            name = "Forja Ômega",
+            location = "Complexo Industrial",
+            description = "Fundição siderúrgica cercada por canaletas de escória derretida e barris explosivos.",
+            chapterBlueprint = 6
+        ),
+        HordeArenaSpec(
+            id = "citadel_atlas",
+            name = "Cidadela Atlas",
+            location = "Base Humana Central",
+            description = "Bastião tático sob tempestade orbital com pilastras defensivas e visão ampla de sniper.",
+            chapterBlueprint = 7
+        )
+    )
+
+    fun hordeArenaById(id: String): HordeArenaSpec = hordeArenas.firstOrNull { it.id == id } ?: hordeArenas.first()
+
+    val hordeShopItems: List<HordeShopItem> = listOf(
+        HordeShopItem(HordeShopItemType.AMMO_REFILL, "Caixa de Munição", "Recarrega 100% da reserva e +3 granadas", 70),
+        HordeShopItem(HordeShopItemType.MEDKIT_SHIELD, "Bio-Gel + Escudo", "Restaura 100% da vida e sobrecarrega escudo", 85),
+        HordeShopItem(HordeShopItemType.SENTRY_TURRET, "Torre Sentinela 3D", "Instala torre automática defensiva na arena", 180),
+        HordeShopItem(HordeShopItemType.DAMAGE_OVERCHARGE, "Sobrecarga +35%", "Bônus de dano tático durante toda a próxima onda", 130),
+        HordeShopItem(HordeShopItemType.REVIVE_ALLY, "Suporte Esquadrão", "Reanima/cura o Cabo Reyes e recarrega 2 revives", 110)
     )
 
     val chapters: List<ChapterSpec> = listOf(
@@ -429,11 +501,13 @@ object GameCatalog {
                 wallRgb = floatArrayOf(0.28f, 0.29f, 0.32f),
                 coverRgb = floatArrayOf(0.36f, 0.35f, 0.33f),
                 accentGlowRgb = floatArrayOf(0.95f, 0.45f, 0.12f),
-                fogDensity = 0.017f
+                fogDensity = 0.017f,
+                weather = WeatherType.RAIN,
+                wetness = 0.55f
             ),
             introDialogues = listOf(
                 RadioDialogue("ESP. MARINA SATO", "INTELIGÊNCIA", "Varga, sensores confirmam fendas ativas na Avenida Central. Use as barreiras de concreto como cobertura!"),
-                RadioDialogue("SGT. LUCAS VARGA", "VANGUARDA 7", "Copiado, Sato. Estou vendo sobreviventes perto do posto avançado. Avançando sob fogo.")
+                RadioDialogue("CB. MARCUS REYES", "ESQUADRÃO 7", "Estou na sua retaguarda, Sargento! Se você cair, eu cubro e te levanto — vamos limpar esta avenida.")
             ),
             midDialogues = listOf(
                 RadioDialogue("CPT. HENRIQUE DORIA", "COMANDO", "Bom trabalho no primeiro perímetro! Ative o terminal de evacuação e prepare-se para reforços hostis.")
@@ -444,8 +518,8 @@ object GameCatalog {
             chapterNumber = 2,
             code = "MISSÃO 02",
             title = "SETOR MILITAR",
-            locationLabel = "Instalação Militar & Complexo Industrial",
-            synopsis = "A base blindada do Comando Sul caiu em silêncio há 48 horas. Infiltre-se no pátio industrial, recupere os códigos de defesa e neutralize os Brutamontes Blindados.",
+            locationLabel = "Instalação Militar Abandonada",
+            synopsis = "A base blindada do Comando Sul caiu em silêncio há 48 horas. Infiltre-se no pátio militar, recupere os códigos de defesa e neutralize os Brutamontes Blindados.",
             briefingQuote = "\"Os Brutamontes absorvem tiros no peito. Mire na cabeça ou use barris explosivos para quebrar a carapaça.\"",
             unlockWeaponId = "longshot_sr4",
             completionXp = 440,
@@ -457,11 +531,13 @@ object GameCatalog {
                 wallRgb = floatArrayOf(0.31f, 0.28f, 0.25f),
                 coverRgb = floatArrayOf(0.40f, 0.34f, 0.24f),
                 accentGlowRgb = floatArrayOf(0.96f, 0.65f, 0.16f),
-                fogDensity = 0.016f
+                fogDensity = 0.016f,
+                weather = WeatherType.RAIN,
+                wetness = 0.45f
             ),
             introDialogues = listOf(
                 RadioDialogue("CPT. HENRIQUE DORIA", "COMANDO", "Esta instalação guarda o arsenal pesado da fronteira. Os Abissais montaram emboscadas entre os contêineres."),
-                RadioDialogue("SGT. LUCAS VARGA", "VANGUARDA 7", "Rifle pronto. Vou limpar o pátio industrial e reativar os geradores do setor.")
+                RadioDialogue("SGT. LUCAS VARGA", "VANGUARDA 7", "Rifle pronto. Reyes, faça fogo de supressão pela esquerda enquanto avanço nas coberturas.")
             ),
             midDialogues = listOf(
                 RadioDialogue("ESP. MARINA SATO", "INTELIGÊNCIA", "Alerta! Brutamontes Blindado e Artífice Ácido entrando pelo portão norte. Troque de cobertura se o ácido cair!")
@@ -485,11 +561,13 @@ object GameCatalog {
                 wallRgb = floatArrayOf(0.19f, 0.23f, 0.28f),
                 coverRgb = floatArrayOf(0.26f, 0.30f, 0.35f),
                 accentGlowRgb = floatArrayOf(0.18f, 0.82f, 0.92f),
-                fogDensity = 0.022f
+                fogDensity = 0.022f,
+                weather = WeatherType.SPORES,
+                wetness = 0.30f
             ),
             introDialogues = listOf(
                 RadioDialogue("SGT. LUCAS VARGA", "VANGUARDA 7", "Visor em modo subterrâneo. Estas paredes não são rocha natural... há condutos metálicos aqui embaixo."),
-                RadioDialogue("ESP. MARINA SATO", "INTELIGÊNCIA", "Cuidado com Espectros Sombrios flanqueando pelas laterais. Mantenha a retaguarda protegida!")
+                RadioDialogue("ESP. MARINA SATO", "INTELIGÊNCIA", "Cuidado com Espectros Sombrios flanqueando pelas laterais. Use a lâmina tática se fecharem distância!")
             ),
             midDialogues = listOf(
                 RadioDialogue("ESP. MARINA SATO", "INTELIGÊNCIA", "Descobri o destino do túnel: ele leva direto ao antigo Laboratório Setor Zero, selado há vinte anos!")
@@ -513,23 +591,25 @@ object GameCatalog {
                 wallRgb = floatArrayOf(0.24f, 0.30f, 0.28f),
                 coverRgb = floatArrayOf(0.32f, 0.38f, 0.35f),
                 accentGlowRgb = floatArrayOf(0.22f, 0.92f, 0.45f),
-                fogDensity = 0.019f
+                fogDensity = 0.019f,
+                weather = WeatherType.SPORES,
+                wetness = 0.25f
             ),
             introDialogues = listOf(
                 RadioDialogue("ESP. MARINA SATO", "INTELIGÊNCIA", "A atmosfera está saturada de esporos tóxicos, mas seu traje suporta. Baixe os arquivos do núcleo central!"),
                 RadioDialogue("CPT. HENRIQUE DORIA", "COMANDO", "Os cientistas desenvolveram o Canhão de Plasma Aegis-X antes da queda. Recupere os dados a qualquer custo.")
             ),
             midDialogues = listOf(
-                RadioDialogue("SGT. LUCAS VARGA", "VANGUARDA 7", "Arquivos decodificados! Os Abissais obedecem a uma entidade alfa na Fenda Central. Se cair, a invasão para.")
+                RadioDialogue("SGT. LUCAS VARGA", "VANGUARDA 7", "Arquivos decodificados! Os Abissais obedecem a entidades alfa na Fenda Central. Precisamos cortar a cabeça da colmeia.")
             ),
-            outroDialogue = RadioDialogue("CPT. HENRIQUE DORIA", "COMANDO", "Aegis-X liberado no Arsenal! Prepare sua melhor carga, Varga — a Última Fronteira nos espera.")
+            outroDialogue = RadioDialogue("CPT. HENRIQUE DORIA", "COMANDO", "Aegis-X liberado no Arsenal! Prepare sua melhor carga, Varga — o Colosso emergiu na Fenda Central.")
         ),
         ChapterSpec(
             chapterNumber = 5,
             code = "MISSÃO 05",
             title = "ÚLTIMA FRONTEIRA",
             locationLabel = "Fenda Central — Arena do Colosso",
-            synopsis = "Na borda da cratera vulcânica que ameaça engolir a última cidade humana, o Sgt. Lucas Varga encara o titânico Colosso do Abismo em uma batalha decisiva de três fases.",
+            synopsis = "Na borda da cratera vulcânica que ameaça engolir a última região livre, Varga e Reyes encaram o titânico Colosso do Abismo em uma batalha decisiva de três fases.",
             briefingQuote = "\"Mire no núcleo brilhante no peito quando ele recarregar. Hoje a humanidade recupera a superfície.\"",
             unlockWeaponId = "vulcan_m80",
             completionXp = 1000,
@@ -541,16 +621,78 @@ object GameCatalog {
                 wallRgb = floatArrayOf(0.26f, 0.18f, 0.16f),
                 coverRgb = floatArrayOf(0.34f, 0.24f, 0.20f),
                 accentGlowRgb = floatArrayOf(1.0f, 0.28f, 0.12f),
-                fogDensity = 0.014f
+                fogDensity = 0.014f,
+                weather = WeatherType.ASH_EMBERS,
+                wetness = 0.15f
             ),
             introDialogues = listOf(
                 RadioDialogue("CPT. HENRIQUE DORIA", "COMANDO", "Tremor escala 9! O Colosso do Abismo está emergindo da Fenda Central. Todos os esquadrões, fogo concentrado!"),
-                RadioDialogue("ESP. MARINA SATO", "INTELIGÊNCIA", "Varga, a blindagem dele tem três estágios. Use as pilastras reforçadas como cobertura e atinja o núcleo!")
+                RadioDialogue("CB. MARCUS REYES", "ESQUADRÃO 7", "Que criatura colossal! Use as pilastras reforçadas e dispare no núcleo quando a blindagem abrir!")
             ),
             midDialogues = listOf(
                 RadioDialogue("ESP. MARINA SATO", "INTELIGÊNCIA", "A carapaça rachou! O Colosso entrou em sobrecarga e está chamando Rastejadores — não perca a cobertura!")
             ),
-            outroDialogue = RadioDialogue("SGT. LUCAS VARGA", "VANGUARDA 7", "Colosso neutralizado. A fenda está colapsando... a Última Fronteira resistiu. Missão cumprida.")
+            outroDialogue = RadioDialogue("ESP. MARINA SATO", "INTELIGÊNCIA", "Colosso abatido! Mas espere... sinal energético absurdo detectado no Complexo Industrial Forja Ômega!")
+        ),
+        ChapterSpec(
+            chapterNumber = 6,
+            code = "MISSÃO 06",
+            title = "FORJA ÔMEGA",
+            locationLabel = "Complexo Industrial Siderúrgico",
+            synopsis = "Os Abissais tomaram os reatores térmicos da Forja Ômega para incubar uma nova rainha. Sabote os condensadores entre fluxos de metal derretido sob fogo pesado.",
+            briefingQuote = "\"O calor da forja alimenta a colmeia. Salte sobre as barreiras, flanqueie e sobrecarregue o reator principal.\"",
+            unlockWeaponId = null,
+            completionXp = 1150,
+            completionCredits = 850,
+            biome = ChapterBiomePalette(
+                skyRgb = floatArrayOf(0.11f, 0.07f, 0.05f),
+                fogRgb = floatArrayOf(0.16f, 0.10f, 0.07f),
+                floorRgb = floatArrayOf(0.18f, 0.18f, 0.20f),
+                wallRgb = floatArrayOf(0.27f, 0.23f, 0.21f),
+                coverRgb = floatArrayOf(0.38f, 0.30f, 0.22f),
+                accentGlowRgb = floatArrayOf(1.0f, 0.44f, 0.10f),
+                fogDensity = 0.015f,
+                weather = WeatherType.ASH_EMBERS,
+                wetness = 0.28f
+            ),
+            introDialogues = listOf(
+                RadioDialogue("CPT. HENRIQUE DORIA", "COMANDO", "Varga, a Forja Ômega virou uma incubadora! A energia térmica está alimentando uma segunda entidade alfa."),
+                RadioDialogue("CB. MARCUS REYES", "ESQUADRÃO 7", "Forno ligado no máximo por aqui. Fique atento aos barris de combustível industrial — ótimo para limpar grupos.")
+            ),
+            midDialogues = listOf(
+                RadioDialogue("ESP. MARINA SATO", "INTELIGÊNCIA", "Reator sobrecarregado! Os alarmes atraíram a guarda pesada da colmeia. Aguente firme até a comporta abrir!")
+            ),
+            outroDialogue = RadioDialogue("CPT. HENRIQUE DORIA", "COMANDO", "ALERTA MÁXIMO! A criatura escapou da forja e está atacando a Base Humana Cidadela Atlas! Retorno imediato!")
+        ),
+        ChapterSpec(
+            chapterNumber = 7,
+            code = "MISSÃO 07",
+            title = "CIDADELA ATLAS",
+            locationLabel = "Base Humana — Defesa Final",
+            synopsis = "Sob tempestade orbital no coração da última fortaleza humana, Varga e Reyes enfrentam o cerco definitivo e a terrível Matriarca Leviatã para selar o destino da Terra.",
+            briefingQuote = "\"Não há para onde recuar. A Cidadela Atlas é tudo o que resta — derrube a Matriarca Leviatã!\"",
+            unlockWeaponId = null,
+            completionXp = 1500,
+            completionCredits = 1200,
+            biome = ChapterBiomePalette(
+                skyRgb = floatArrayOf(0.05f, 0.08f, 0.13f),
+                fogRgb = floatArrayOf(0.08f, 0.12f, 0.19f),
+                floorRgb = floatArrayOf(0.19f, 0.21f, 0.25f),
+                wallRgb = floatArrayOf(0.25f, 0.29f, 0.36f),
+                coverRgb = floatArrayOf(0.33f, 0.37f, 0.43f),
+                accentGlowRgb = floatArrayOf(0.68f, 0.22f, 0.98f),
+                fogDensity = 0.015f,
+                weather = WeatherType.STORM_RAIN,
+                wetness = 0.72f
+            ),
+            introDialogues = listOf(
+                RadioDialogue("CPT. HENRIQUE DORIA", "COMANDO", "A muralha externa da Cidadela Atlas foi rompida! Todos os combatentes ao pátio central imediatamente!"),
+                RadioDialogue("ESP. MARINA SATO", "INTELIGÊNCIA", "Detecto assinatura bio-psiônica classe Ômega: a Matriarca Leviatã! Ela coordena toda a enxameação Abissal!")
+            ),
+            midDialogues = listOf(
+                RadioDialogue("CB. MARCUS REYES", "ESQUADRÃO 7", "Ela abriu as asas de energia! Use cobertura contra o feixe psiônico e acerte a coroa luminosa dela!")
+            ),
+            outroDialogue = RadioDialogue("SGT. LUCAS VARGA", "VANGUARDA 7", "A Matriarca caiu... os sinais da colmeia estão se apagando por todo o planeta. A Cidadela Atlas está de pé.")
         )
     )
 

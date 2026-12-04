@@ -21,11 +21,12 @@ enum class GraphicsQuality(
     val drawDistance: Float,
     val maxParticles: Int,
     val enableShadows: Boolean,
-    val enableSecondaryLight: Boolean
+    val enableSecondaryLight: Boolean,
+    val weatherParticleCount: Int
 ) {
-    LOW("Baixa", "Celulares de entrada • 30 FPS estáveis • Partículas reduzidas", 58f, 36, false, false),
-    MEDIUM("Média", "Intermediários • Sombras otimizadas • Efeitos moderados", 82f, 80, true, false),
-    HIGH("Alta", "Avançados • Distância máxima • Iluminação e partículas completas", 118f, 150, true, true);
+    LOW("Baixa", "Celulares de entrada • 30 FPS estáveis • Clima leve", 58f, 36, false, false, 36),
+    MEDIUM("Média", "Intermediários • Sombras + Lanterna + Clima 3D", 86f, 84, true, true, 105),
+    HIGH("Alta", "Avançados • Distância máxima • Iluminação Fresnel + Clima denso", 124f, 160, true, true, 210);
 
     companion object {
         fun fromRaw(raw: String?): GraphicsQuality =
@@ -46,7 +47,8 @@ enum class HudControlId(
     RELOAD("Recarga", 0.90f, 0.44f),
     SPRINT("Correr", 0.14f, 0.44f),
     SWITCH_WEAPON("Trocar Arma", 0.65f, 0.84f),
-    GRENADE("Granada", 0.65f, 0.64f),
+    GRENADE("Granada", 0.65f, 0.66f),
+    MELEE("Lâmina", 0.65f, 0.48f),
     INTERACT("Interagir", 0.50f, 0.72f)
 }
 

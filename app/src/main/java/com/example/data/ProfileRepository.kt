@@ -28,10 +28,29 @@ data class MissionOutcomePayload(
     val kills: Int,
     val headshots: Int,
     val coverKills: Int,
+    val meleeExecutions: Int = 0,
     val shotsFired: Int,
     val shotsHit: Int,
     val bossDefeated: Boolean,
+    val leviathanDefeated: Boolean = false,
     val checkpointIndex: Int,
+    val xpEarned: Int,
+    val creditsEarned: Int
+)
+
+data class HordeOutcomePayload(
+    val arenaId: String,
+    val waveReached: Int,
+    val score: Int,
+    val durationSeconds: Int,
+    val difficulty: DifficultyLevel,
+    val kills: Int,
+    val headshots: Int,
+    val coverKills: Int,
+    val meleeExecutions: Int,
+    val shotsFired: Int,
+    val shotsHit: Int,
+    val bossesDefeated: Int,
     val xpEarned: Int,
     val creditsEarned: Int
 )
@@ -99,6 +118,32 @@ class ProfileRepository(private val db: FirebaseFirestore) {
         )
     }
 
+    fun observeHordeLeaderboard(limitCount: Long = 25L): Flow<List<HordeLeaderboardEntry>> = flow {
+        requireUserId()
+        val path = "hordeLeaderboard"
+        emitAll(
+            db.collection("hordeLeaderboard")
+                .orderBy("bestScore", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(limitCount)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(HordeLeaderboardEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(compareByDescending<HordeLeaderboardEntry> { it.bestWave }.thenByDescending { it.bestScore })
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser != null) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
     suspend fun ensureProfileInitialized(displayName: String?): Result<Unit> {
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
         return try {
@@ -140,6 +185,9 @@ class ProfileRepository(private val db: FirebaseFirestore) {
                     "shotsHit" to 0L,
                     "missionsCompleted" to 0L,
                     "bossDefeatedCount" to 0L,
+                    "bestHordeWave" to 0L,
+                    "bestHordeScore" to 0L,
+                    "meleeExecutions" to 0L,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -167,6 +215,7 @@ class ProfileRepository(private val db: FirebaseFirestore) {
             val newTotalKills = (current.totalKills + outcome.kills).coerceAtMost(10_000_000L)
             val newHeadshots = (current.headshots + outcome.headshots).coerceAtMost(10_000_000L)
             val newCoverKills = (current.coverKills + outcome.coverKills).coerceAtMost(10_000_000L)
+            val newMeleeExecutions = (current.meleeExecutions + outcome.meleeExecutions).coerceAtMost(10_000_000L)
             val newShotsFired = (current.shotsFired + outcome.shotsFired).coerceAtMost(100_000_000L)
             val newShotsHit = (current.shotsHit + outcome.shotsHit).coerceAtMost(100_000_000L)
             val newMissionsCompleted = current.missionsCompleted + if (outcome.completed) 1L else 0L
@@ -182,7 +231,7 @@ class ProfileRepository(private val db: FirebaseFirestore) {
             }
 
             val nextUnlockedChapter = if (outcome.completed) {
-                maxOf(current.highestUnlockedChapter, (outcome.chapterNumber + 1).coerceAtMost(5).toLong())
+                maxOf(current.highestUnlockedChapter, (outcome.chapterNumber + 1).coerceAtMost(7).toLong())
             } else {
                 current.highestUnlockedChapter
             }
@@ -207,9 +256,13 @@ class ProfileRepository(private val db: FirebaseFirestore) {
             checkAch("ach_ch2_clear", completedSet.contains(2L))
             checkAch("ach_ch3_clear", completedSet.contains(3L))
             checkAch("ach_ch4_clear", completedSet.contains(4L))
+            checkAch("ach_ch6_clear", completedSet.contains(6L))
+            checkAch("ach_ch7_clear", completedSet.contains(7L))
             checkAch("ach_boss_slayer", newBossCount >= 1L)
+            checkAch("ach_leviathan_slayer", outcome.leviathanDefeated)
             checkAch("ach_arsenal_pro", unlockedWeapons.size >= 4)
             checkAch("ach_veteran_50", newTotalKills >= 50L)
+            checkAch("ach_executioner", newMeleeExecutions >= 5L)
 
             val newXp = (current.xp + outcome.xpEarned).coerceAtMost(10_000_000L)
             val newLevel = GameCatalog.computeLevelFromXp(newXp.toInt()).toLong().coerceIn(1L, 100L)
@@ -217,9 +270,9 @@ class ProfileRepository(private val db: FirebaseFirestore) {
                 .coerceAtMost(10_000_000L)
 
             val nextPlayedChapter = if (outcome.completed) {
-                (outcome.chapterNumber + 1).coerceAtMost(5).toLong()
+                (outcome.chapterNumber + 1).coerceAtMost(7).toLong()
             } else {
-                outcome.chapterNumber.toLong().coerceIn(1L, 5L)
+                outcome.chapterNumber.toLong().coerceIn(1L, 7L)
             }
 
             val profileUpdate = mapOf(
@@ -227,7 +280,7 @@ class ProfileRepository(private val db: FirebaseFirestore) {
                 "level" to newLevel,
                 "tacticalCredits" to newCredits,
                 "selectedDifficulty" to outcome.difficulty.name,
-                "highestUnlockedChapter" to nextUnlockedChapter.coerceIn(1L, 5L),
+                "highestUnlockedChapter" to nextUnlockedChapter.coerceIn(1L, 7L),
                 "lastPlayedChapter" to nextPlayedChapter,
                 "lastCheckpointIndex" to if (outcome.completed) 0L else outcome.checkpointIndex.toLong().coerceIn(0L, 10L),
                 "completedChapters" to completedSet.sorted().take(10),
@@ -236,6 +289,7 @@ class ProfileRepository(private val db: FirebaseFirestore) {
                 "totalKills" to newTotalKills,
                 "headshots" to newHeadshots,
                 "coverKills" to newCoverKills,
+                "meleeExecutions" to newMeleeExecutions,
                 "shotsFired" to newShotsFired,
                 "shotsHit" to newShotsHit,
                 "missionsCompleted" to newMissionsCompleted,
@@ -254,7 +308,7 @@ class ProfileRepository(private val db: FirebaseFirestore) {
             if (existingRecord == null) {
                 val createRecord = mapOf(
                     "userId" to uid,
-                    "chapterNumber" to outcome.chapterNumber.toLong().coerceIn(1L, 5L),
+                    "chapterNumber" to outcome.chapterNumber.toLong().coerceIn(1L, 7L),
                     "bestScore" to outcome.score.toLong().coerceAtLeast(0L),
                     "bestTimeSeconds" to outcome.durationSeconds.toLong().coerceIn(0L, 86400L),
                     "highestDifficultyCleared" to if (outcome.completed) outcome.difficulty.name else "NONE",
@@ -305,7 +359,7 @@ class ProfileRepository(private val db: FirebaseFirestore) {
             path = ref.path
             ref.update(
                 mapOf(
-                    "lastPlayedChapter" to chapterNumber.toLong().coerceIn(1L, 5L),
+                    "lastPlayedChapter" to chapterNumber.toLong().coerceIn(1L, 7L),
                     "lastCheckpointIndex" to checkpointIndex.toLong().coerceIn(0L, 10L),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -499,6 +553,113 @@ class ProfileRepository(private val db: FirebaseFirestore) {
                 )
             ).await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordHordeOutcome(
+        current: PlayerProfile,
+        outcome: HordeOutcomePayload
+    ): Result<List<String>> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val userRef = db.collection("users").document(uid)
+            path = userRef.path
+
+            val newTotalKills = (current.totalKills + outcome.kills).coerceAtMost(10_000_000L)
+            val newHeadshots = (current.headshots + outcome.headshots).coerceAtMost(10_000_000L)
+            val newCoverKills = (current.coverKills + outcome.coverKills).coerceAtMost(10_000_000L)
+            val newMeleeExecutions = (current.meleeExecutions + outcome.meleeExecutions).coerceAtMost(10_000_000L)
+            val newShotsFired = (current.shotsFired + outcome.shotsFired).coerceAtMost(100_000_000L)
+            val newShotsHit = (current.shotsHit + outcome.shotsHit).coerceAtMost(100_000_000L)
+            val newBossCount = (current.bossDefeatedCount + outcome.bossesDefeated).coerceAtMost(100_000L)
+            val newBestWave = maxOf(current.bestHordeWave, outcome.waveReached.toLong()).coerceIn(1L, 10_000L)
+            val newBestScore = maxOf(current.bestHordeScore, outcome.score.toLong()).coerceIn(0L, 100_000_000L)
+
+            val achievementsSet = current.unlockedAchievementIds.toMutableSet()
+            val newlyUnlocked = mutableListOf<String>()
+            var bonusCredits = 0L
+
+            fun checkAch(id: String, condition: Boolean) {
+                if (condition && !achievementsSet.contains(id)) {
+                    achievementsSet.add(id)
+                    newlyUnlocked.add(id)
+                    bonusCredits += GameCatalog.achievements.firstOrNull { it.id == id }?.rewardCredits?.toLong() ?: 0L
+                }
+            }
+
+            checkAch("ach_first_blood", newTotalKills >= 1L)
+            checkAch("ach_cover_master", newCoverKills >= 15L)
+            checkAch("ach_sharpshooter", newHeadshots >= 15L)
+            checkAch("ach_veteran_50", newTotalKills >= 50L)
+            checkAch("ach_horde_wave5", newBestWave >= 5L)
+            checkAch("ach_executioner", newMeleeExecutions >= 5L)
+            checkAch("ach_boss_slayer", newBossCount >= 1L)
+
+            val newXp = (current.xp + outcome.xpEarned).coerceAtMost(10_000_000L)
+            val newLevel = GameCatalog.computeLevelFromXp(newXp.toInt()).toLong().coerceIn(1L, 100L)
+            val newCredits = (current.tacticalCredits + outcome.creditsEarned + bonusCredits).coerceAtMost(10_000_000L)
+
+            userRef.update(
+                mapOf(
+                    "xp" to newXp,
+                    "level" to newLevel,
+                    "tacticalCredits" to newCredits,
+                    "unlockedAchievementIds" to achievementsSet.toList().take(30),
+                    "totalKills" to newTotalKills,
+                    "headshots" to newHeadshots,
+                    "coverKills" to newCoverKills,
+                    "meleeExecutions" to newMeleeExecutions,
+                    "shotsFired" to newShotsFired,
+                    "shotsHit" to newShotsHit,
+                    "bossDefeatedCount" to newBossCount,
+                    "bestHordeWave" to newBestWave,
+                    "bestHordeScore" to newBestScore,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            // Sync personal best into global /hordeLeaderboard/{uid}
+            val safeArena = if (outcome.arenaId in setOf("sector_zero", "forge_omega", "citadel_atlas")) outcome.arenaId else "sector_zero"
+            val lbRef = db.collection("hordeLeaderboard").document(uid)
+            path = lbRef.path
+            val existingLb = lbRef.get().await()
+                .toObject(HordeLeaderboardEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+
+            if (existingLb == null) {
+                lbRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "callsign" to current.callsign.ifBlank { "SGT. VARGA" }.take(32),
+                        "bestWave" to outcome.waveReached.toLong().coerceIn(1L, 10_000L),
+                        "bestScore" to outcome.score.toLong().coerceIn(0L, 100_000_000L),
+                        "arenaId" to safeArena,
+                        "difficulty" to outcome.difficulty.name,
+                        "kills" to outcome.kills.toLong().coerceIn(0L, 1_000_000L),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else if (outcome.score.toLong() > existingLb.bestScore || outcome.waveReached.toLong() > existingLb.bestWave) {
+                lbRef.update(
+                    mapOf(
+                        "callsign" to current.callsign.ifBlank { "SGT. VARGA" }.take(32),
+                        "bestWave" to maxOf(existingLb.bestWave, outcome.waveReached.toLong()).coerceIn(1L, 10_000L),
+                        "bestScore" to maxOf(existingLb.bestScore, outcome.score.toLong()).coerceIn(0L, 100_000_000L),
+                        "arenaId" to safeArena,
+                        "difficulty" to outcome.difficulty.name,
+                        "kills" to maxOf(existingLb.kills, outcome.kills.toLong()).coerceIn(0L, 1_000_000L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            Result.success(newlyUnlocked)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

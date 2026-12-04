@@ -52,7 +52,12 @@ class ProceduralAudioEngine(private val context: Context) {
             AudioCue.PLAYER_DAMAGED to synthThump(0.16f, 120f, 40f),
             AudioCue.ENEMY_ROAR to synthRoar(0.45f),
             AudioCue.OBJECTIVE_COMPLETE to synthChime(0.32f, 523f, 784f),
-            AudioCue.FOOTSTEP to synthThump(0.045f, 95f, 48f)
+            AudioCue.FOOTSTEP to synthThump(0.045f, 95f, 48f),
+            AudioCue.MELEE_SLASH to synthPlasma(0.14f, 680f, 180f),
+            AudioCue.EXECUTION_IMPACT to synthExplosion(0.32f),
+            AudioCue.VAULT_LEAP to synthThump(0.12f, 220f, 90f),
+            AudioCue.REVIVE_COMPLETE to synthChime(0.36f, 660f, 1046f),
+            AudioCue.TURRET_SHOT to synthGunshot(0.09f, 410f, 140f, 0.72f)
         )
     }
 
@@ -165,9 +170,10 @@ class ProceduralAudioEngine(private val context: Context) {
         val (durationMs, amp) = when (cue) {
             AudioCue.PISTOL_SHOT, AudioCue.RIFLE_SHOT, AudioCue.HEAVY_SHOT -> 16L to 75
             AudioCue.SHOTGUN_SHOT, AudioCue.SNIPER_SHOT, AudioCue.LAUNCHER_SHOT, AudioCue.PLASMA_SHOT -> 34L to 140
-            AudioCue.EXPLOSION -> 110L to 220
+            AudioCue.EXPLOSION, AudioCue.EXECUTION_IMPACT -> 110L to 220
             AudioCue.PLAYER_DAMAGED -> 65L to 170
-            AudioCue.HEADSHOT_CRIT, AudioCue.COVER_SNAP -> 22L to 105
+            AudioCue.HEADSHOT_CRIT, AudioCue.COVER_SNAP, AudioCue.MELEE_SLASH, AudioCue.VAULT_LEAP -> 26L to 115
+            AudioCue.REVIVE_COMPLETE -> 50L to 140
             else -> return
         }
         try {

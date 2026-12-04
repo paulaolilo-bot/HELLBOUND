@@ -51,6 +51,7 @@ import com.example.ui.AuthScreen
 import com.example.ui.ChapterSelectScreen
 import com.example.ui.CustomizeStoreScreen
 import com.example.ui.GameplayScreen
+import com.example.ui.HordeHubScreen
 import com.example.ui.HudEditorScreen
 import com.example.ui.MainMenuScreen
 import com.example.ui.SettingsScreen
@@ -157,6 +158,7 @@ private fun AuthenticatedGameApp(
 
     val profileState by vm.profileState.collectAsStateWithLifecycle()
     val missionRecords by vm.missionRecords.collectAsStateWithLifecycle()
+    val hordeLeaderboard by vm.hordeLeaderboard.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val screen by vm.screen.collectAsStateWithLifecycle()
     val banner by vm.statusBanner.collectAsStateWithLifecycle()
@@ -230,6 +232,14 @@ private fun AuthenticatedGameApp(
                         onBack = { vm.navigateBackToMenu() }
                     )
 
+                    AppScreen.HordeHub -> HordeHubScreen(
+                        profile = profile,
+                        leaderboard = hordeLeaderboard,
+                        onDifficultyChange = { vm.setDifficulty(it) },
+                        onLaunchHorde = { arenaId -> vm.launchHorde(arenaId) },
+                        onBack = { vm.navigateBackToMenu() }
+                    )
+
                     AppScreen.Arsenal -> ArsenalScreen(
                         profile = profile,
                         onUnlockWeapon = { vm.unlockWeapon(profile, it) },
@@ -268,12 +278,15 @@ private fun AuthenticatedGameApp(
                     is AppScreen.Gameplay -> GameplayScreen(
                         chapterNumber = current.chapterNumber,
                         initialCheckpoint = current.checkpointIndex,
+                        gameMode = current.gameMode,
+                        hordeArenaId = current.hordeArenaId,
                         profile = profile,
                         settings = settings,
                         newlyUnlockedAchievements = newAchievements,
                         onUpdateSettings = { vm.updateSettings(it) },
                         onCheckpointReached = { cp -> vm.onCheckpointReached(current.chapterNumber, cp) },
                         onMissionEnded = { outcome -> vm.onMissionEnded(profile, outcome) },
+                        onHordeEnded = { outcome -> vm.onHordeEnded(profile, outcome) },
                         onLaunchNextChapter = { next -> vm.launchChapter(next) },
                         onExitToMenu = { vm.navigateBackToMenu() }
                     )

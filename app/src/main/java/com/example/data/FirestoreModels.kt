@@ -39,6 +39,9 @@ data class PlayerProfile(
     val shotsHit: Long = 0L,
     val missionsCompleted: Long = 0L,
     val bossDefeatedCount: Long = 0L,
+    val bestHordeWave: Long = 0L,
+    val bestHordeScore: Long = 0L,
+    val meleeExecutions: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -62,6 +65,21 @@ data class MissionRecord(
     val completed: Boolean = false,
     val kills: Long = 0L,
     val headshots: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class HordeLeaderboardEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val callsign: String = "SGT. VARGA",
+    val bestWave: Long = 1L,
+    val bestScore: Long = 0L,
+    val arenaId: String = "sector_zero",
+    val difficulty: String = DifficultyLevel.VETERAN.name,
+    val kills: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

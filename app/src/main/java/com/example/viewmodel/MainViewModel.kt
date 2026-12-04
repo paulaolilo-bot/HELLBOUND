@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.CosmeticItem
 import com.example.data.DifficultyLevel
 import com.example.data.GameSettings
+import com.example.data.HordeLeaderboardEntry
+import com.example.data.HordeOutcomePayload
 import com.example.data.MissionOutcomePayload
 import com.example.data.MissionRecord
 import com.example.data.PlayerProfile
@@ -12,6 +14,7 @@ import com.example.data.ProfileRepository
 import com.example.data.SettingsStore
 import com.example.data.WeaponSpec
 import com.example.data.WeaponStatType
+import com.example.engine.GameMode
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,12 +35,18 @@ sealed interface UiState<out T> {
 sealed interface AppScreen {
     data object MainMenu : AppScreen
     data object ChapterSelect : AppScreen
+    data object HordeHub : AppScreen
     data object Arsenal : AppScreen
     data object CustomizeStore : AppScreen
     data object StatsAchievements : AppScreen
     data object Settings : AppScreen
     data object HudEditor : AppScreen
-    data class Gameplay(val chapterNumber: Int, val checkpointIndex: Int) : AppScreen
+    data class Gameplay(
+        val chapterNumber: Int,
+        val checkpointIndex: Int,
+        val gameMode: GameMode = GameMode.CAMPAIGN,
+        val hordeArenaId: String = "sector_zero"
+    ) : AppScreen
 }
 
 class MainViewModel(
@@ -88,6 +97,20 @@ class MainViewModel(
             initialValue = emptyList()
         )
 
+    val hordeLeaderboard: StateFlow<List<HordeLeaderboardEntry>> = repository.observeHordeLeaderboard(limitCount = 25L)
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
     val settings: StateFlow<GameSettings> = settingsStore.settingsFlow
         .stateIn(
             scope = viewModelScope,
@@ -123,8 +146,9 @@ class MainViewModel(
     fun continueCampaign(profile: PlayerProfile) {
         _lastUnlockedAchievements.value = emptyList()
         _screen.value = AppScreen.Gameplay(
-            chapterNumber = profile.lastPlayedChapter.toInt().coerceIn(1, 5),
-            checkpointIndex = profile.lastCheckpointIndex.toInt().coerceIn(0, 10)
+            chapterNumber = profile.lastPlayedChapter.toInt().coerceIn(1, 7),
+            checkpointIndex = profile.lastCheckpointIndex.toInt().coerceIn(0, 10),
+            gameMode = GameMode.CAMPAIGN
         )
     }
 
@@ -132,13 +156,27 @@ class MainViewModel(
         viewModelScope.launch {
             repository.resetCampaignProgress()
             _lastUnlockedAchievements.value = emptyList()
-            _screen.value = AppScreen.Gameplay(chapterNumber = 1, checkpointIndex = 0)
+            _screen.value = AppScreen.Gameplay(chapterNumber = 1, checkpointIndex = 0, gameMode = GameMode.CAMPAIGN)
         }
     }
 
     fun launchChapter(chapterNumber: Int) {
         _lastUnlockedAchievements.value = emptyList()
-        _screen.value = AppScreen.Gameplay(chapterNumber = chapterNumber.coerceIn(1, 5), checkpointIndex = 0)
+        _screen.value = AppScreen.Gameplay(
+            chapterNumber = chapterNumber.coerceIn(1, 7),
+            checkpointIndex = 0,
+            gameMode = GameMode.CAMPAIGN
+        )
+    }
+
+    fun launchHorde(arenaId: String) {
+        _lastUnlockedAchievements.value = emptyList()
+        _screen.value = AppScreen.Gameplay(
+            chapterNumber = 1,
+            checkpointIndex = 0,
+            gameMode = GameMode.HORDE,
+            hordeArenaId = arenaId
+        )
     }
 
     fun onCheckpointReached(chapterNumber: Int, checkpointIndex: Int) {
@@ -154,6 +192,18 @@ class MainViewModel(
                 _lastUnlockedAchievements.value = unlocked
             }.onFailure {
                 _statusBanner.value = "Progresso salvo localmente (aguardando nuvem)."
+            }
+        }
+    }
+
+    fun onHordeEnded(profile: PlayerProfile, outcome: HordeOutcomePayload) {
+        viewModelScope.launch {
+            val res = repository.recordHordeOutcome(profile, outcome)
+            res.onSuccess { unlocked ->
+                _lastUnlockedAchievements.value = unlocked
+                _statusBanner.value = "Recorde da Horda sincronizado com o Ranking Global!"
+            }.onFailure {
+                _statusBanner.value = "Resultado da Horda salvo localmente (aguardando nuvem)."
             }
         }
     }

@@ -2,7 +2,7 @@
   "entities": {
     "PlayerProfile": {
       "title": "PlayerProfile",
-      "description": "Cloud-synced campaign progress, arsenal unlocks/upgrades, cosmetic skins, achievements, and combat stats for a Vanguard soldier.",
+      "description": "Cloud-synced campaign progress (Chapters 1-7), arsenal unlocks/upgrades, cosmetic skins, Horde records, achievements, and combat stats for a Vanguard soldier.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
@@ -11,8 +11,8 @@
         "level": { "type": "integer", "description": "Soldier level (1-100)." },
         "tacticalCredits": { "type": "integer", "description": "In-game Tactical Credits earned from combat and missions." },
         "selectedDifficulty": { "type": "string", "enum": ["RECRUIT", "VETERAN", "FRONTIER"], "description": "Active campaign difficulty." },
-        "highestUnlockedChapter": { "type": "integer", "description": "Highest unlocked campaign chapter (1-5)." },
-        "lastPlayedChapter": { "type": "integer", "description": "Most recently played chapter (1-5)." },
+        "highestUnlockedChapter": { "type": "integer", "description": "Highest unlocked campaign chapter (1-7)." },
+        "lastPlayedChapter": { "type": "integer", "description": "Most recently played chapter (1-7)." },
         "lastCheckpointIndex": { "type": "integer", "description": "Active checkpoint index inside lastPlayedChapter (0-10)." },
         "completedChapters": { "type": "array", "description": "List of completed chapter numbers." },
         "unlockedWeaponIds": { "type": "array", "description": "List of unlocked weapon IDs." },
@@ -33,7 +33,10 @@
         "shotsFired": { "type": "integer", "description": "Total rounds fired." },
         "shotsHit": { "type": "integer", "description": "Total rounds that connected." },
         "missionsCompleted": { "type": "integer", "description": "Total mission completions." },
-        "bossDefeatedCount": { "type": "integer", "description": "Total Colosso do Abismo defeats." },
+        "bossDefeatedCount": { "type": "integer", "description": "Total Boss defeats (Colosso & Matriarca Leviata)." },
+        "bestHordeWave": { "type": "integer", "description": "Highest Horde Survival wave cleared." },
+        "bestHordeScore": { "type": "integer", "description": "Highest Horde Survival score." },
+        "meleeExecutions": { "type": "integer", "description": "Total melee blade executions performed." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
       },
@@ -73,11 +76,11 @@
     },
     "MissionRecord": {
       "title": "MissionRecord",
-      "description": "Per-chapter best performance record for a signed-in soldier.",
+      "description": "Per-chapter best performance record for a signed-in soldier (Chapters 1-7).",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
-        "chapterNumber": { "type": "integer", "description": "Chapter number (1-5)." },
+        "chapterNumber": { "type": "integer", "description": "Chapter number (1-7)." },
         "bestScore": { "type": "integer", "description": "Best score achieved in this chapter." },
         "bestTimeSeconds": { "type": "integer", "description": "Fastest completion time in seconds." },
         "highestDifficultyCleared": { "type": "string", "enum": ["NONE", "RECRUIT", "VETERAN", "FRONTIER"], "description": "Highest cleared difficulty." },
@@ -99,6 +102,33 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "HordeLeaderboardEntry": {
+      "title": "HordeLeaderboardEntry",
+      "description": "Global Horde Survival high-score record per authenticated operator.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the operator." },
+        "callsign": { "type": "string", "description": "Operator tactical callsign (1-32 chars)." },
+        "bestWave": { "type": "integer", "description": "Highest Horde wave reached (1-10000)." },
+        "bestScore": { "type": "integer", "description": "Best Horde survival score." },
+        "arenaId": { "type": "string", "enum": ["sector_zero", "forge_omega", "citadel_atlas"], "description": "Arena identifier." },
+        "difficulty": { "type": "string", "enum": ["RECRUIT", "VETERAN", "FRONTIER"], "description": "Difficulty level played." },
+        "kills": { "type": "integer", "description": "Eliminations achieved in best Horde run." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "callsign",
+        "bestWave",
+        "bestScore",
+        "arenaId",
+        "difficulty",
+        "kills",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -109,6 +139,10 @@
     "/users/{userId}/missionRecords/{missionId}": {
       "schema": { "$ref": "#/entities/MissionRecord" },
       "description": "Per-chapter completion records owned by userId."
+    },
+    "/hordeLeaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/HordeLeaderboardEntry" },
+      "description": "Authenticated-readable global Horde Survival leaderboard, writable only by owner userId."
     }
   }
 }

@@ -357,9 +357,8 @@ object WorldLevelBuilder {
             }
 
             // MISSION 05: ÚLTIMA FRONTEIRA — Volcanic Rift Boss Arena (Colosso do Abismo)
-            else -> {
+            5 -> {
                 addPerimeter(28f, 30f, 6.2f)
-                // Reinforced tactical ring of pillars & waist-high cover around the central Boss crater
                 pillar(-13f, 10f, 1.6f, 5.2f); pillar(13f, 10f, 1.6f, 5.2f)
                 pillar(-13f, -10f, 1.6f, 5.2f); pillar(13f, -10f, 1.6f, 5.2f)
 
@@ -372,15 +371,12 @@ object WorldLevelBuilder {
                 lowCover(9f, -14f, 3.0f, 0.7f)
                 lowCover(0f, -18f, 4.0f, 0.7f)
 
-                // Glowing volcanic seismic rift encircling the center
                 lavaRift(0f, -2f, 5.5f, 1.1f)
                 lavaRift(-18f, -18f, 3.0f, 3.0f)
                 lavaRift(18f, -18f, 3.0f, 3.0f)
 
-                // Explosive fuel barrels positioned to punish the Boss
                 barrel(-7f, 4f); barrel(7f, 4f); barrel(-7f, -6f); barrel(7f, -6f)
 
-                // Resupply stations around the perimeter for sustained boss fight
                 ammoStation(-15f, 20f, "ammo_5_1")
                 medStation(15f, 20f, "med_5_1")
                 ammoStation(-18f, -8f, "ammo_5_2")
@@ -415,6 +411,172 @@ object WorldLevelBuilder {
                     )
                 )
             }
+
+            // MISSION 06: FORJA ÔMEGA — Heavy Industrial Foundry Complex
+            6 -> {
+                addPerimeter(27f, 36f, 6.2f)
+                // Giant smelter pillars & industrial press frames
+                highCover(-14f, 16f, 4.2f, 3.2f, 5.6f)
+                highCover(14f, 16f, 4.2f, 3.2f, 5.6f)
+                highCover(-14f, -4f, 4.2f, 4.5f, 5.8f)
+                highCover(14f, -4f, 4.2f, 4.5f, 5.8f)
+                pillar(-6f, 6f, 1.4f, 5.8f); pillar(6f, 6f, 1.4f, 5.8f)
+                pillar(-6f, -18f, 1.5f, 5.8f); pillar(6f, -18f, 1.5f, 5.8f)
+
+                lowCover(0f, 23f, 3.6f, 0.65f)
+                lowCover(-8f, 13f, 3.0f, 0.65f)
+                lowCover(8f, 13f, 3.0f, 0.65f)
+                lowCover(0f, 3f, 4.0f, 0.7f)
+                lowCover(-8f, -9f, 3.0f, 0.65f)
+                lowCover(8f, -9f, 3.0f, 0.65f)
+                lowCover(0f, -17f, 3.6f, 0.7f)
+                lowCover(-9f, -24f, 2.8f, 0.65f)
+                lowCover(9f, -24f, 2.8f, 0.65f)
+
+                // Molten slag foundry channels
+                lavaRift(-19f, 4f, 1.4f, 16f)
+                lavaRift(19f, 4f, 1.4f, 16f)
+                lavaRift(0f, -11f, 5.0f, 1.0f)
+
+                barrel(-4f, 11f); barrel(4f, 11f); barrel(-4f, -4f); barrel(4f, -4f); barrel(0f, -21f)
+                crate(-10f, 22f); crate(10f, -14f)
+
+                ammoStation(-12f, 27f, "ammo_6_1")
+                medStation(12f, 27f, "med_6_1")
+                ammoStation(-13f, -12f, "ammo_6_2")
+                medStation(13f, -12f, "med_6_2")
+                terminal(0f, -29f, "term_forge_6")
+
+                LevelBlueprint(
+                    chapter = chapter,
+                    arenaHalfX = 27f,
+                    arenaHalfZ = 36f,
+                    blocks = blocks,
+                    checkpoints = listOf(
+                        CheckpointDef(0, 0f, 29f, 0f),
+                        CheckpointDef(1, 0f, 5f, 0f)
+                    ),
+                    objectives = listOf(
+                        MissionObjective("obj_6_1", "Limpe a linha de fundição da Forja Ômega", ObjectiveType.ELIMINATE_WAVE, waypointX = 0f, waypointZ = 6f, waveIndex = 0),
+                        MissionObjective("obj_6_2", "Sabote o Terminal do Reator Térmico", ObjectiveType.INTERACT_OBJECT, targetBlockId = "term_forge_6", waypointX = 0f, waypointZ = -29f),
+                        MissionObjective("obj_6_3", "Derrote a Guarda Blindada da Fundição", ObjectiveType.ELIMINATE_WAVE, waypointX = 0f, waypointZ = -16f, waveIndex = 1)
+                    ),
+                    waves = listOf(
+                        listOf(
+                            EnemySpawnDef(EnemyClass.STALKER, -8f, 10f),
+                            EnemySpawnDef(EnemyClass.STALKER, 8f, 10f),
+                            EnemySpawnDef(EnemyClass.JUGGERNAUT, 0f, 0f),
+                            EnemySpawnDef(EnemyClass.SPITTER, -7f, -6f),
+                            EnemySpawnDef(EnemyClass.ARTIFICER, 7f, -8f)
+                        ),
+                        listOf(
+                            EnemySpawnDef(EnemyClass.JUGGERNAUT, -6f, -16f),
+                            EnemySpawnDef(EnemyClass.JUGGERNAUT, 6f, -16f),
+                            EnemySpawnDef(EnemyClass.ARTIFICER, 0f, -25f),
+                            EnemySpawnDef(EnemyClass.STALKER, -10f, -10f),
+                            EnemySpawnDef(EnemyClass.STALKER, 10f, -10f),
+                            EnemySpawnDef(EnemyClass.SKITTERER, 0f, -12f)
+                        )
+                    )
+                )
+            }
+
+            // MISSION 07: CIDADELA ATLAS — Human Fortress Final Defense (Matriarca Leviatã Boss)
+            else -> {
+                addPerimeter(30f, 34f, 6.8f)
+                // Citadel fortified bastions & command pillars
+                highCover(-18f, 12f, 3.6f, 5.2f, 5.4f)
+                highCover(18f, 12f, 3.6f, 5.2f, 5.4f)
+                pillar(-12f, 8f, 1.5f, 5.6f); pillar(12f, 8f, 1.5f, 5.6f)
+                pillar(-12f, -10f, 1.5f, 5.6f); pillar(12f, -10f, 1.5f, 5.6f)
+
+                lowCover(0f, 20f, 4.2f, 0.7f)
+                lowCover(-9f, 15f, 3.2f, 0.7f)
+                lowCover(9f, 15f, 3.2f, 0.7f)
+                lowCover(0f, 6f, 3.8f, 0.7f)
+                lowCover(-16f, -2f, 0.7f, 4.0f)
+                lowCover(16f, -2f, 0.7f, 4.0f)
+                lowCover(-9f, -14f, 3.2f, 0.7f)
+                lowCover(9f, -14f, 3.2f, 0.7f)
+                lowCover(0f, -20f, 4.2f, 0.7f)
+
+                // Psionic purple-energy breaches across the citadel plaza
+                lavaRift(0f, -4f, 4.8f, 1.2f)
+                lavaRift(-19f, -19f, 2.8f, 2.8f)
+                lavaRift(19f, -19f, 2.8f, 2.8f)
+
+                barrel(-6f, 8f); barrel(6f, 8f); barrel(-8f, -6f); barrel(8f, -6f)
+
+                ammoStation(-15f, 23f, "ammo_7_1")
+                medStation(15f, 23f, "med_7_1")
+                ammoStation(-20f, -10f, "ammo_7_2")
+                medStation(20f, -10f, "med_7_2")
+
+                LevelBlueprint(
+                    chapter = chapter,
+                    arenaHalfX = 30f,
+                    arenaHalfZ = 34f,
+                    blocks = blocks,
+                    checkpoints = listOf(
+                        CheckpointDef(0, 0f, 26f, 0f),
+                        CheckpointDef(1, 0f, 23f, 0f)
+                    ),
+                    objectives = listOf(
+                        MissionObjective("obj_7_1", "Contenha o assalto inicial na Muralha da Cidadela", ObjectiveType.ELIMINATE_WAVE, waypointX = 0f, waypointZ = 2f, waveIndex = 0),
+                        MissionObjective("obj_7_2", "DERROTE A MATRIARCA LEVIATÃ (3 FASES)", ObjectiveType.DEFEAT_BOSS, waypointX = 0f, waypointZ = -10f, waveIndex = 1)
+                    ),
+                    waves = listOf(
+                        listOf(
+                            EnemySpawnDef(EnemyClass.STALKER, -9f, 6f),
+                            EnemySpawnDef(EnemyClass.STALKER, 9f, 6f),
+                            EnemySpawnDef(EnemyClass.ARTIFICER, -7f, -8f),
+                            EnemySpawnDef(EnemyClass.ARTIFICER, 7f, -8f),
+                            EnemySpawnDef(EnemyClass.JUGGERNAUT, 0f, -12f)
+                        ),
+                        listOf(
+                            EnemySpawnDef(EnemyClass.LEVIATHAN_BOSS, 0f, -12f),
+                            EnemySpawnDef(EnemyClass.STALKER, -12f, -10f),
+                            EnemySpawnDef(EnemyClass.STALKER, 12f, -10f)
+                        )
+                    )
+                )
+            }
         }
     }
+
+    fun generateHordeWave(waveNumber: Int, arenaHalfX: Float, arenaHalfZ: Float): List<EnemySpawnDef> {
+        val list = mutableListOf<EnemySpawnDef>()
+        val spawnZ = -arenaHalfZ + 7.5f
+        val maxX = (arenaHalfX - 5.5f).coerceAtLeast(8f)
+
+        // Boss Wave every 5 waves! Alternating Colossus & Leviathan
+        if (waveNumber % 5 == 0) {
+            val bossType = if ((waveNumber / 5) % 2 == 1) EnemyClass.COLOSSUS_BOSS else EnemyClass.LEVIATHAN_BOSS
+            list += EnemySpawnDef(bossType, 0f, spawnZ + 3f)
+            val escortCount = (2 + waveNumber / 5).coerceAtMost(5)
+            for (i in 0 until escortCount) {
+                val x = -maxX * 0.7f + (maxX * 1.4f) * (i.toFloat() / maxOf(1, escortCount - 1))
+                val escort = if (i % 2 == 0) EnemyClass.SPITTER else EnemyClass.STALKER
+                list += EnemySpawnDef(escort, x, spawnZ + 6f)
+            }
+            return list
+        }
+
+        val count = (4 + waveNumber * 2).coerceAtMost(14)
+        for (i in 0 until count) {
+            val frac = if (count <= 1) 0.5f else i.toFloat() / (count - 1).toFloat()
+            val x = -maxX * 0.8f + frac * (maxX * 1.6f)
+            val z = spawnZ + (i % 3) * 4.2f
+            val archetype = when {
+                waveNumber >= 4 && i == 0 -> EnemyClass.JUGGERNAUT
+                waveNumber >= 3 && i % 4 == 1 -> EnemyClass.ARTIFICER
+                waveNumber >= 2 && i % 3 == 2 -> EnemyClass.STALKER
+                i % 2 == 0 -> EnemyClass.SKITTERER
+                else -> EnemyClass.SPITTER
+            }
+            list += EnemySpawnDef(archetype, x, z)
+        }
+        return list
+    }
 }
+

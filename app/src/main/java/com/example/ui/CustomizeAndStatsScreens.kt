@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -232,7 +234,9 @@ fun StatsAchievementsScreen(
                 color = TacticalSteel,
                 border = BorderStroke(1.dp, ArmorBorder),
                 shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.weight(0.42f)
+                modifier = Modifier
+                    .weight(0.42f)
+                    .verticalScroll(rememberScrollState())
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -242,11 +246,13 @@ fun StatsAchievementsScreen(
                     StatLine("Patente / Nível", "Nível ${profile.level} (${profile.xp} XP)")
                     StatLine("Eliminações Totais", "${profile.totalKills}")
                     StatLine("Tiros Críticos na Cabeça", "${profile.headshots}")
+                    StatLine("Execuções Corpo a Corpo", "${profile.meleeExecutions}")
                     StatLine("Abates em Cobertura", "${profile.coverKills}")
                     StatLine("Precisão Geral", "${profile.accuracyPercent()}% (${profile.shotsHit}/${profile.shotsFired})")
                     StatLine("Missões Concluídas", "${profile.missionsCompleted}")
-                    StatLine("Capítulos Liberados", "${profile.highestUnlockedChapter}/5")
-                    StatLine("Colossos Derrotados", "${profile.bossDefeatedCount}")
+                    StatLine("Capítulos Liberados", "${profile.highestUnlockedChapter}/7")
+                    StatLine("Chefes Alfa Derrotados", "${profile.bossDefeatedCount}")
+                    StatLine("Recorde Modo Horda", "Onda ${profile.bestHordeWave} (${profile.bestHordeScore} pts)")
                 }
             }
 

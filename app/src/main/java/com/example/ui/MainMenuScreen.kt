@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +62,7 @@ import com.example.data.GameCatalog
 import com.example.data.PlayerProfile
 import com.example.ui.theme.AbyssalGraphite
 import com.example.ui.theme.ArmorBorder
+import com.example.ui.theme.CrimsonImpact
 import com.example.ui.theme.ElevatedPanel
 import com.example.ui.theme.HudCyan
 import com.example.ui.theme.MilitaryAmber
@@ -268,6 +270,15 @@ fun MainMenuScreen(
                     }
 
                     MenuNavCard(
+                        icon = Icons.Filled.Whatshot,
+                        title = "MODO HORDA: SOBREVIVÊNCIA",
+                        subtitle = "Recorde: Onda ${profile.bestHordeWave} • ${profile.bestHordeScore} pts • Ranking Global",
+                        accent = CrimsonImpact,
+                        testTag = "horde_mode_button",
+                        onClick = { onNavigate(AppScreen.HordeHub) }
+                    )
+
+                    MenuNavCard(
                         icon = Icons.Filled.GpsFixed,
                         title = "ARSENAL E MELHORIAS",
                         subtitle = "${profile.unlockedWeaponIds.size}/7 armas desbloqueadas",
@@ -337,7 +348,7 @@ fun MainMenuScreen(
                                         color = HudCyan
                                     )
                                     Text(
-                                        text = "${profile.completedChapters.size}/5 CAPÍTULOS",
+                                        text = "${profile.completedChapters.size}/7 CAPÍTULOS",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = ShieldEmerald
                                     )
