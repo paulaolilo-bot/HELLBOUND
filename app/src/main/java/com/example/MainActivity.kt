@@ -42,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.BuildConfig
 import com.example.data.AuthManager
 import com.example.data.ProfileRepository
 import com.example.data.SettingsStore
@@ -63,6 +64,7 @@ import com.example.viewmodel.AppScreen
 import com.example.viewmodel.MainViewModel
 import com.example.viewmodel.UiState
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 
@@ -73,9 +75,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         configureImmersiveLandscape()
 
+        val guestPreview = BuildConfig.DEBUG && FirebaseApp.getApps(applicationContext).isEmpty()
         setContent {
             LastFrontierTheme {
-                LastFrontierRoot()
+                if (guestPreview) OfflineGuestRoot() else LastFrontierRoot()
             }
         }
     }
