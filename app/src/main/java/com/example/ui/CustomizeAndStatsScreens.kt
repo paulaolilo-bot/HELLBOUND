@@ -111,83 +111,105 @@ fun CustomizeStoreScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            CosmeticSlot.entries.forEach { slot ->
-                FilterChip(
-                    selected = selectedSlot == slot,
-                    onClick = { selectedSlot = slot },
-                    label = { Text(slot.labelPt.uppercase(), style = MaterialTheme.typography.labelMedium) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = HudCyan,
-                        selectedLabelColor = AbyssalGraphite
-                    ),
-                    modifier = Modifier.testTag("slot_${slot.name.lowercase()}")
-                )
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 240.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.weight(1f)
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            items(filteredItems) { item ->
-                val owned = profile.ownedSkinIds.contains(item.id)
-                val equipped = when (item.slot) {
-                    CosmeticSlot.ARMOR -> profile.equippedArmorSkinId == item.id
-                    CosmeticSlot.VISOR -> profile.equippedVisorId == item.id
-                    CosmeticSlot.WEAPON_CAMO -> profile.equippedWeaponCamoId == item.id
-                }
-                val primarySwatch = Color(item.primaryRgb[0], item.primaryRgb[1], item.primaryRgb[2])
-                val accentSwatch = Color(item.accentRgb[0], item.accentRgb[1], item.accentRgb[2])
+            // Left: Live 360° Interactive 3D Character Pedestal Showcase
+            CharacterShowcase3DCard(
+                profile = profile,
+                modifier = Modifier
+                    .weight(0.43f)
+                    .fillMaxSize()
+            )
 
-                Surface(
-                    color = TacticalSteel,
-                    border = BorderStroke(if (equipped) 2.dp else 1.dp, if (equipped) ShieldEmerald else ArmorBorder),
-                    shape = MaterialTheme.shapes.small
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .background(primarySwatch, MaterialTheme.shapes.extraSmall)
-                                    .border(2.dp, accentSwatch, MaterialTheme.shapes.extraSmall)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(item.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                                Text(item.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Button(
-                            onClick = { onPurchaseOrEquip(item) },
-                            enabled = !equipped && (owned || profile.tacticalCredits >= item.costCredits),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (owned) HudCyan else MilitaryAmber,
-                                contentColor = AbyssalGraphite
+            // Right: Cosmetic Category Chips + Item Grid
+            Column(
+                modifier = Modifier
+                    .weight(0.57f)
+                    .fillMaxSize()
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CosmeticSlot.entries.forEach { slot ->
+                        FilterChip(
+                            selected = selectedSlot == slot,
+                            onClick = { selectedSlot = slot },
+                            label = { Text(slot.labelPt.uppercase(), style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = HudCyan,
+                                selectedLabelColor = AbyssalGraphite
                             ),
-                            shape = MaterialTheme.shapes.extraSmall,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                                .testTag("cosmetic_btn_${item.id}")
+                            modifier = Modifier.testTag("slot_${slot.name.lowercase()}")
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 200.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(filteredItems) { item ->
+                        val owned = profile.ownedSkinIds.contains(item.id)
+                        val equipped = when (item.slot) {
+                            CosmeticSlot.ARMOR -> profile.equippedArmorSkinId == item.id
+                            CosmeticSlot.VISOR -> profile.equippedVisorId == item.id
+                            CosmeticSlot.WEAPON_CAMO -> profile.equippedWeaponCamoId == item.id
+                        }
+                        val primarySwatch = Color(item.primaryRgb[0], item.primaryRgb[1], item.primaryRgb[2])
+                        val accentSwatch = Color(item.accentRgb[0], item.accentRgb[1], item.accentRgb[2])
+
+                        Surface(
+                            color = TacticalSteel,
+                            border = BorderStroke(if (equipped) 2.dp else 1.dp, if (equipped) ShieldEmerald else ArmorBorder),
+                            shape = MaterialTheme.shapes.small
                         ) {
-                            Text(
-                                text = when {
-                                    equipped -> "EQUIPADO"
-                                    owned -> "EQUIPAR"
-                                    else -> "ADQUIRIR • ${item.costCredits} CR"
-                                },
-                                style = MaterialTheme.typography.labelMedium
-                            )
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .background(primarySwatch, MaterialTheme.shapes.extraSmall)
+                                            .border(2.dp, accentSwatch, MaterialTheme.shapes.extraSmall)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                        Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = { onPurchaseOrEquip(item) },
+                                    enabled = !equipped && (owned || profile.tacticalCredits >= item.costCredits),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (owned) HudCyan else MilitaryAmber,
+                                        contentColor = AbyssalGraphite
+                                    ),
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("cosmetic_btn_${item.id}")
+                                ) {
+                                    Text(
+                                        text = when {
+                                            equipped -> "EQUIPADO"
+                                            owned -> "EQUIPAR"
+                                            else -> "ADQUIRIR • ${item.costCredits} CR"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
                         }
                     }
                 }

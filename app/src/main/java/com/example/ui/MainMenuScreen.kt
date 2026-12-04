@@ -121,17 +121,26 @@ fun MainMenuScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.game_full_title),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MilitaryAmber
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CharacterPortraitAvatar(
+                        speaker = "SGT. LUCAS VARGA",
+                        size = 44.dp,
+                        accent = MilitaryAmber,
+                        showLiveDot = true
                     )
-                    Text(
-                        text = "OPERADOR: ${profile.callsign}  •  DIFICULDADE: ${profile.difficulty().labelPt.uppercase()}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = stringResource(R.string.game_full_title),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MilitaryAmber
+                        )
+                        Text(
+                            text = "OPERADOR: ${profile.callsign}  •  DIFICULDADE: ${profile.difficulty().labelPt.uppercase()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
                 Row(
@@ -377,12 +386,25 @@ fun MainMenuScreen(
                                 border = BorderStroke(1.dp, ArmorBorder),
                                 shape = MaterialTheme.shapes.extraSmall
                             ) {
-                                Text(
-                                    text = activeChapter.briefingQuote,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(10.dp)
-                                )
+                                val briefingSpeaker = activeChapter.introDialogues.firstOrNull()?.speaker ?: "CPT. HENRIQUE DORIA"
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CharacterPortraitAvatar(
+                                        speaker = briefingSpeaker,
+                                        size = 44.dp,
+                                        accent = HudCyan,
+                                        showLiveDot = false
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = activeChapter.briefingQuote,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }

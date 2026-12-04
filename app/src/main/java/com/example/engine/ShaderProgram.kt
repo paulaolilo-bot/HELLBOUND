@@ -18,6 +18,10 @@ class ShaderProgram {
         private set
     var uPatternMode: Int = -1
         private set
+    var uMetallic: Int = -1
+        private set
+    var uRoughness: Int = -1
+        private set
     var uLightDir: Int = -1
         private set
     var uPointLightPos: Int = -1
@@ -70,6 +74,8 @@ class ShaderProgram {
         uColor = GLES30.glGetUniformLocation(programId, "uColor")
         uEmissive = GLES30.glGetUniformLocation(programId, "uEmissive")
         uPatternMode = GLES30.glGetUniformLocation(programId, "uPatternMode")
+        uMetallic = GLES30.glGetUniformLocation(programId, "uMetallic")
+        uRoughness = GLES30.glGetUniformLocation(programId, "uRoughness")
         uLightDir = GLES30.glGetUniformLocation(programId, "uLightDir")
         uPointLightPos = GLES30.glGetUniformLocation(programId, "uPointLightPos")
         uPointLightColor = GLES30.glGetUniformLocation(programId, "uPointLightColor")
@@ -120,11 +126,13 @@ class ShaderProgram {
             uniform mat4 uModelMatrix;
 
             out vec3 vWorldPos;
+            out vec3 vLocalPos;
             out vec3 vNormal;
 
             void main() {
                 vec4 worldPos = uModelMatrix * vec4(aPosition, 1.0);
                 vWorldPos = worldPos.xyz;
+                vLocalPos = aPosition;
                 vNormal = normalize(mat3(uModelMatrix) * aNormal);
                 gl_Position = uMvpMatrix * vec4(aPosition, 1.0);
             }
@@ -134,11 +142,14 @@ class ShaderProgram {
             precision mediump float;
 
             in vec3 vWorldPos;
+            in vec3 vLocalPos;
             in vec3 vNormal;
 
             uniform vec4 uColor;
             uniform float uEmissive;
             uniform int uPatternMode;
+            uniform float uMetallic;
+            uniform float uRoughness;
             uniform vec3 uLightDir;
             uniform vec3 uPointLightPos;
             uniform vec3 uPointLightColor;
@@ -154,14 +165,24 @@ class ShaderProgram {
 
             out vec4 fragColor;
 
+            float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
+                vec3 H = normalize(L + V);
+                float ndh = max(dot(N, H), 0.0);
+                float a = max(rough * rough, 0.03);
+                float a2 = a * a;
+                float denom = (ndh * ndh * (a2 - 1.0) + 1.0);
+                return a2 / max(3.14159 * denom * denom, 0.001);
+            }
+
             void main() {
                 vec3 N = normalize(vNormal);
                 vec3 V = normalize(uCameraPos - vWorldPos);
                 vec3 L = normalize(uLightDir);
 
                 vec3 baseColor = uColor.rgb;
-                float specPower = 28.0;
-                float specIntensity = 0.24;
+                float metallic = clamp(uMetallic, 0.0, 1.0);
+                float roughness = clamp(uRoughness, 0.08, 1.0);
+                float localEmissive = uEmissive;
 
                 if (uPatternMode == 1) {
                     // Wet urban/foundry floor tiles + animated rain puddles
@@ -172,36 +193,84 @@ class ShaderProgram {
                     float ripple = 0.03 * sin(vWorldPos.x * 7.0 + uTime * 6.0) * puddle;
                     baseColor = mix(baseColor * (0.88 + 0.14 * noise), baseColor * 0.52, line * 0.58);
                     baseColor = mix(baseColor, baseColor * 0.72 + vec3(0.05, 0.07, 0.10), puddle);
-                    specPower = mix(24.0, 64.0, puddle);
-                    specIntensity = mix(0.18, 0.68, puddle) + ripple;
+                    roughness = mix(0.68, 0.16, puddle) - ripple;
+                    metallic = mix(0.08, 0.45, puddle);
                 } else if (uPatternMode == 2) {
-                    // Reinforced concrete/steel cover ribs + top edge specular bevel
+                    // Reinforced concrete/steel cover ribs + hazard edge wear
                     float panel = step(0.46, abs(fract(vWorldPos.x * 0.5 + vWorldPos.z * 0.5) - 0.5));
                     float topEdge = smoothstep(0.65, 0.95, N.y);
                     float stripe = step(0.82, fract((vWorldPos.x + vWorldPos.z) * 1.4)) * step(vWorldPos.y, 0.26);
                     baseColor = mix(baseColor, baseColor * 0.70, panel * 0.45);
                     baseColor = mix(baseColor, vec3(0.75, 0.55, 0.15), stripe * 0.35);
                     baseColor += vec3(0.08, 0.09, 0.11) * topEdge;
-                    specIntensity = 0.28 + uWetness * 0.22;
+                    roughness = mix(0.55, 0.30, uWetness);
                 } else if (uPatternMode == 3) {
                     // Animated molten lava / psionic rift veins
                     float vein = 0.68 + 0.32 * sin(vWorldPos.x * 2.4 + uTime * 2.6 + cos(vWorldPos.z * 1.9 - uTime * 1.8));
                     baseColor *= vein;
+                } else if (uPatternMode == 4) {
+                    // PBR Brushed Gunmetal & Chamfered COG-Style Heavy Military Armor Plating
+                    float brushed = sin(vLocalPos.x * 42.0 + vLocalPos.y * 14.0) * 0.045;
+                    float seamY = smoothstep(0.44, 0.49, abs(fract(vLocalPos.y * 2.4) - 0.5));
+                    float seamX = smoothstep(0.45, 0.495, abs(fract(vLocalPos.x * 2.1 + 0.25) - 0.5));
+                    float seam = max(seamY, seamX) * 0.35;
+                    // Chamfer bevel highlight (normals near 45 deg bevel angles catch crisp edge-wear)
+                    float bevelEdge = smoothstep(0.32, 0.72, abs(N.x * N.y) + abs(N.y * N.z) + abs(N.x * N.z));
+                    baseColor = baseColor * (1.0 + brushed - seam) + vec3(0.14, 0.15, 0.18) * bevelEdge * 0.65;
+                    metallic = max(metallic, 0.74);
+                    roughness = mix(min(roughness, 0.34), 0.18, bevelEdge);
+                } else if (uPatternMode == 5) {
+                    // Organic Abyssal Chitin Carapace + Pulsing Bioluminescent Veins
+                    float ribs = sin(vLocalPos.y * 26.0 + abs(vLocalPos.x) * 10.0) * 0.5 + 0.5;
+                    float vein = smoothstep(0.84, 0.98, sin(vLocalPos.x * 16.0 + vLocalPos.z * 16.0 + uTime * 2.8) * 0.5 + 0.5);
+                    baseColor = baseColor * (0.76 + 0.34 * ribs) + vec3(0.95, 0.30, 0.14) * vein * 0.24;
+                    metallic = max(metallic, 0.28);
+                    roughness = mix(0.42, 0.20, ribs);
+                } else if (uPatternMode == 6) {
+                    // Illuminated Tactical Armor LED Cell / Optical Helmet Visor Glass
+                    float scan = 0.84 + 0.16 * sin(vLocalPos.y * 36.0 - uTime * 4.5);
+                    float glassGlint = pow(1.0 - max(dot(N, V), 0.0), 2.2) * 0.55;
+                    baseColor = baseColor * scan + vec3(0.75, 0.92, 1.0) * glassGlint;
+                    roughness = 0.10;
+                    metallic = 0.90;
+                    localEmissive = max(localEmissive, 0.92);
                 }
 
-                // Hemisphere ambient + key directional diffuse + Blinn-Phong specular
-                float hemi = N.y * 0.5 + 0.5;
-                vec3 ambient = mix(vec3(0.10, 0.12, 0.16), vec3(0.26, 0.29, 0.35), hemi);
-                float diff = max(dot(N, L), 0.0);
-                vec3 H = normalize(L + V);
-                float spec = pow(max(dot(N, H), 0.0), specPower) * specIntensity;
+                // Schlick Fresnel F0 & Metallic/Dielectric PBR Balance
+                float ndv = max(dot(N, V), 0.0);
+                float ndl = max(dot(N, L), 0.0);
+                vec3 F0 = mix(vec3(0.04), baseColor, metallic);
+                vec3 F = F0 + (1.0 - F0) * pow(1.0 - ndv, 4.0);
 
-                // Dynamic combat point light (muzzle flash, explosions, boss telegraph)
+                // Hemisphere environment ambient + metallic sky reflection approximation
+                float hemi = N.y * 0.5 + 0.5;
+                vec3 envGround = vec3(0.11, 0.13, 0.17);
+                vec3 envSky = vec3(0.32, 0.37, 0.46);
+                vec3 ambientEnv = mix(envGround, envSky, hemi);
+
+                vec3 R = reflect(-V, N);
+                float reflHemi = R.y * 0.5 + 0.5;
+                vec3 envReflect = mix(uFogColor * 0.85, vec3(0.68, 0.76, 0.88), reflHemi) * (1.0 - roughness * 0.65);
+
+                // Primary directional key light (GGX Specular + Diffuse)
+                float D = ggxSpec(N, V, L, roughness);
+                vec3 kD = (1.0 - F) * (1.0 - metallic * 0.75);
+                vec3 keyDiffuse = kD * baseColor * (ambientEnv + vec3(0.95, 0.93, 0.88) * ndl);
+                vec3 keySpec = F * D * ndl * 0.58;
+
+                // Secondary subtle cool fill light from opposite azimuth for 3D armor readability
+                vec3 Lfill = normalize(vec3(-0.65, 0.35, -0.55));
+                float fillDiff = max(dot(N, Lfill), 0.0);
+                vec3 fillContrib = kD * baseColor * vec3(0.24, 0.32, 0.44) * fillDiff;
+
+                // Dynamic combat point light (muzzle flash, explosions, showcase rim light)
                 vec3 pDir = uPointLightPos - vWorldPos;
                 float pDist = length(pDir);
-                float pAtten = 1.0 / (1.0 + 0.085 * pDist + 0.028 * pDist * pDist);
-                float pDiff = max(dot(N, pDir / max(pDist, 0.001)), 0.0);
-                vec3 pointContrib = uPointLightColor * pDiff * pAtten * 1.5;
+                vec3 pVec = pDir / max(pDist, 0.001);
+                float pAtten = 1.0 / (1.0 + 0.08 * pDist + 0.025 * pDist * pDist);
+                float pDiff = max(dot(N, pVec), 0.0);
+                float pSpec = ggxSpec(N, V, pVec, roughness) * 0.35;
+                vec3 pointContrib = (kD * baseColor * pDiff + F * pSpec * pDiff) * uPointLightColor * pAtten * 1.55;
 
                 // Tactical weapon-mounted flashlight spotlight cone
                 vec3 toFrag = vWorldPos - uSpotPos;
@@ -210,17 +279,15 @@ class ShaderProgram {
                 float cone = smoothstep(0.84, 0.96, dot(sVec, normalize(uSpotDir)));
                 float sAtten = 1.0 / (1.0 + 0.06 * sDist + 0.015 * sDist * sDist);
                 float sDiff = max(dot(N, -sVec), 0.0);
-                vec3 spotContrib = uSpotColor * cone * sDiff * sAtten * 1.35;
+                vec3 spotContrib = (kD * baseColor * sDiff + F * 0.25 * sDiff) * uSpotColor * cone * sAtten * 1.35;
 
-                // Atmospheric Fresnel rim lighting for silhouette readability in heavy fog
-                float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0) * uFresnelStrength;
-                vec3 rimLight = (uFogColor * 1.55 + vec3(0.08, 0.12, 0.18)) * fresnel;
+                // Atmospheric Fresnel Rim Light (makes sculpted pauldrons & helmets pop in heavy fog!)
+                float rimPow = pow(1.0 - ndv, 2.8) * uFresnelStrength;
+                vec3 rimLight = (uFogColor * 1.45 + vec3(0.14, 0.20, 0.28)) * rimPow;
 
-                vec3 lit = baseColor * (ambient + vec3(0.86, 0.85, 0.82) * diff)
-                    + vec3(spec)
-                    + baseColor * (pointContrib + spotContrib)
-                    + rimLight;
-                lit = mix(lit, baseColor * 1.42, clamp(uEmissive, 0.0, 1.0));
+                vec3 lit = keyDiffuse + keySpec + fillContrib + envReflect * F * (0.35 + metallic * 0.55)
+                    + pointContrib + spotContrib + rimLight;
+                lit = mix(lit, baseColor * 1.45, clamp(localEmissive, 0.0, 1.0));
 
                 // Volumetric exponential height-blended atmospheric fog
                 float dist = length(uCameraPos - vWorldPos);

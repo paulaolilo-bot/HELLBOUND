@@ -222,12 +222,28 @@ fun ChapterSelectScreen(
                                 border = BorderStroke(1.dp, ArmorBorder),
                                 shape = MaterialTheme.shapes.extraSmall
                             ) {
-                                Text(
-                                    text = chap.briefingQuote,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(10.dp)
-                                )
+                                val leadSpeaker = chap.introDialogues.firstOrNull()?.speaker ?: "CPT. HENRIQUE DORIA"
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CharacterPortraitAvatar(
+                                        speaker = leadSpeaker,
+                                        size = 46.dp,
+                                        accent = HudCyan,
+                                        showLiveDot = false
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(leadSpeaker, style = MaterialTheme.typography.labelSmall, color = HudCyan)
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = chap.briefingQuote,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
 
                             Spacer(Modifier.height(12.dp))

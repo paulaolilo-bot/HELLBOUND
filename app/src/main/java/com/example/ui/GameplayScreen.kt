@@ -436,22 +436,33 @@ fun GameplayScreen(
                 )
             }
 
-            // Radio Narrative Dialogue Subtitle Box
+            // Radio Narrative Dialogue Subtitle Box with HD Tactical Portrait
             val dialogue = hud.activeDialogue
             if (dialogue != null) {
                 Surface(
-                    color = AbyssalGraphite.copy(alpha = 0.86f),
-                    border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.7f)),
+                    color = AbyssalGraphite.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.78f)),
                     shape = MaterialTheme.shapes.extraSmall,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 10.dp)
-                        .fillMaxWidth(0.46f)
+                        .fillMaxWidth(0.52f)
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                        Text("${dialogue.speaker} // ${dialogue.role}", style = MaterialTheme.typography.labelSmall, color = HudCyan)
-                        Spacer(Modifier.height(2.dp))
-                        Text(dialogue.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CharacterPortraitAvatar(
+                            speaker = dialogue.speaker,
+                            size = 52.dp,
+                            accent = HudCyan
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${dialogue.speaker} // ${dialogue.role}", style = MaterialTheme.typography.labelSmall, color = HudCyan)
+                            Spacer(Modifier.height(2.dp))
+                            Text(dialogue.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                        }
                     }
                 }
             }
