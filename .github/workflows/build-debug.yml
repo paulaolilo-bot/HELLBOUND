@@ -14,20 +14,31 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
       - name: Install Android SDK
-        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-36.1' 'build-tools;36.0.0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "sdkmanager not found under $SDK_ROOT/cmdline-tools" >&2
+            exit 1
+          fi
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-36.1" "build-tools;36.0.0"
       - name: Prepare debug-only build
         shell: bash
         run: |
-          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US'
-          python3 - <<'PY'
+          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          python3 - <<"PY"
           from pathlib import Path
-          p=Path('app/build.gradle.kts')
-          s=p.read_text().replace('dependencies {\n', 'dependencies {\n  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")\n', 1)
+          p=Path("app/build.gradle.kts")
+          s=p.read_text().replace("dependencies {\n", "dependencies {\n  implementation(\"org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2\")\n", 1)
           p.write_text(s)
-          p=Path('app/src/main/res/values/build_only_google_config.xml')
-          p.write_text('<resources><string name="default_web_client_id" translatable="false">unconfigured</string></resources>')
+          p=Path("app/src/main/res/values/build_only_google_config.xml")
+          p.write_text("<resources><string name=\"default_web_client_id\" translatable=\"false\">unconfigured</string></resources>")
           PY
       - name: Assemble debug
         run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace --no-daemon
