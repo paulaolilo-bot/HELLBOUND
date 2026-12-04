@@ -1,0 +1,55 @@
+name: Build debug APK
+on:
+  push:
+    branches: [apk-build-novo-20261204]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -n "$SDKMANAGER"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-36.1" "build-tools;36.0.0"
+      - name: Prepare debug-only build without Firebase configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          python3 - <<"PY"
+          from pathlib import Path
+          p = Path("app/build.gradle.kts")
+          lines = p.read_text().splitlines()
+          markers = ("import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy", "alias(libs.plugins.google.services)", "googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }")
+          for marker in markers:
+              matches = [line for line in lines if marker in line]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected exactly one Firebase config line for {marker!r}, found {len(matches)}")
+              lines = [line for line in lines if marker not in line]
+          p.write_text(chr(10).join(lines) + chr(10))
+          res = Path("app/src/main/res/values/build_only_google_config.xml")
+          res.parent.mkdir(parents=True, exist_ok=True)
+          res.write_text('<resources><string name="default_web_client_id" translatable="false">unconfigured</string></resources>')
+          PY
+      - name: Assemble debug
+        run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HELLBOUND-novo-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
