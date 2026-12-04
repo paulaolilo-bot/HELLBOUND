@@ -202,7 +202,7 @@ fun GameplayScreen(
                     setEGLContextClientVersion(3)
                     runCatching { setEGLConfigChooser(8, 8, 8, 8, 16, 0) }
                     preserveEGLContextOnPause = true
-                    setRenderer(GameGLRenderer(engine) { snapshot -> hud = snapshot })
+                    setRenderer(GameGLRenderer(ctx, engine) { snapshot -> hud = snapshot })
                     renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
                     glViewRef = this
                 }
@@ -210,7 +210,7 @@ fun GameplayScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Right-side drag-to-aim 3D camera gesture area
+        // 2. Right-side velocity-aware drag-to-aim 3D camera gesture area
         if (!isPaused && !hud.cutsceneActive && !hud.hordeIntermissionActive && hud.missionEndState == MissionEndState.PLAYING) {
             Box(
                 modifier = Modifier
@@ -220,7 +220,12 @@ fun GameplayScreen(
                     .pointerInput(engine) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
-                            engine.input.addLookDelta(dragAmount.x * 0.22f, -dragAmount.y * 0.16f)
+                            val mag = sqrt(dragAmount.x * dragAmount.x + dragAmount.y * dragAmount.y)
+                            val accelBoost = 1f + (mag / 48f).coerceAtMost(0.65f)
+                            engine.input.addLookDelta(
+                                dragAmount.x * 0.22f * accelBoost,
+                                -dragAmount.y * 0.16f * accelBoost
+                            )
                         }
                     }
             )
@@ -288,12 +293,18 @@ fun GameplayScreen(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 val posture = when {
                                     hud.isDowned -> "ABATIDO"
+                                    hud.isSliding -> "DESLIZANDO"
                                     hud.isInCover -> "EM COBERTURA"
                                     hud.isCrouching -> "AGACHADO"
                                     hud.isSprinting -> "SPRINT"
                                     else -> "EM COMBATE"
                                 }
-                                Text(posture, style = MaterialTheme.typography.labelSmall, color = if (hud.isDowned) CrimsonImpact else if (hud.isInCover) HudCyan else MilitaryAmber)
+                                val postureColor = when {
+                                    hud.isDowned -> CrimsonImpact
+                                    hud.isSliding || hud.isInCover -> HudCyan
+                                    else -> MilitaryAmber
+                                }
+                                Text(posture, style = MaterialTheme.typography.labelSmall, color = postureColor)
                                 Text("EST ${hud.stamina}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -407,6 +418,32 @@ fun GameplayScreen(
                         }
                         if (settings.showFps) {
                             Text("${hud.fps} FPS • ${settings.graphicsQuality.labelPt.uppercase()}", style = MaterialTheme.typography.labelSmall, color = HudCyan)
+                        }
+                    }
+                }
+
+                // Tactical Left/Right Over-the-Shoulder Camera Swap
+                Surface(
+                    color = TacticalSteel.copy(alpha = 0.85f),
+                    border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.72f)),
+                    shape = MaterialTheme.shapes.extraSmall
+                ) {
+                    IconButton(
+                        onClick = { engine.input.swapShoulderPressed = true },
+                        modifier = Modifier.size(48.dp).testTag("hud_shoulder_swap_button")
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Filled.SwapHoriz,
+                                contentDescription = stringResource(R.string.cd_shoulder_swap_button),
+                                tint = HudCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (hud.isRightShoulder) "OMB D" else "OMB E",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
                         }
                     }
                 }
@@ -571,7 +608,7 @@ private fun TouchControlsLayer(
             }
         )
 
-        // Hold-to-Fire Primary Button
+        // Hold-to-Fire Primary Button with Simultaneous Drag-to-Aim
         val firePos = posOf(HudControlId.FIRE)
         val fireSize = 76.dp * scale
         HudHoldButton(
@@ -585,7 +622,10 @@ private fun TouchControlsLayer(
             heightPx = heightPx,
             cd = stringResource(R.string.cd_fire_button),
             testTag = "hud_fire_button",
-            onPressChange = { pressed -> engine.input.firing = pressed }
+            onPressChange = { pressed -> engine.input.firing = pressed },
+            onDragDelta = { dx, dy ->
+                engine.input.addLookDelta(dx * 0.20f, -dy * 0.14f)
+            }
         )
 
         // ADS Aim Toggle/Hold Button
@@ -672,11 +712,17 @@ private fun TouchControlsLayer(
             onTap = { engine.input.sprinting = !engine.input.sprinting }
         )
 
-        // Crouch Button
+        // Crouch / Tactical Power Slide Button (when Sprinting -> DESLIZ.)
+        val crouchLabel = when {
+            hud.isSliding -> "DESLIZ."
+            hud.isSprinting && !hud.isInCover -> "DESLIZ."
+            hud.isCrouching -> "LEVANT."
+            else -> "AGACH."
+        }
         HudTapButton(
-            label = if (hud.isCrouching) "LEVANT." else "AGACH.",
+            label = crouchLabel,
             icon = null,
-            accent = if (hud.isCrouching) HudCyan else MaterialTheme.colorScheme.onSurface,
+            accent = if (hud.isSliding || hud.isSprinting || hud.isCrouching) HudCyan else MaterialTheme.colorScheme.onSurface,
             sizeDp = 50.dp * scale,
             pos = posOf(HudControlId.CROUCH),
             widthPx = widthPx,
@@ -821,7 +867,8 @@ private fun HudHoldButton(
     heightPx: Float,
     cd: String,
     testTag: String,
-    onPressChange: (Boolean) -> Unit
+    onPressChange: (Boolean) -> Unit,
+    onDragDelta: ((Float, Float) -> Unit)? = null
 ) {
     val sizePx = with(LocalDensity.current) { sizeDp.toPx() }
     Box(
@@ -837,11 +884,26 @@ private fun HudHoldButton(
             .background(if (active) accent.copy(alpha = 0.82f) else TacticalSteel.copy(alpha = 0.64f), CircleShape)
             .border(2.dp, accent, CircleShape)
             .semantics { contentDescription = cd }
-            .pointerInput(Unit) {
+            .pointerInput(onDragDelta) {
                 awaitEachGesture {
-                    awaitFirstDown().consume()
+                    val down = awaitFirstDown()
+                    down.consume()
                     onPressChange(true)
-                    waitForUpOrCancellation()
+                    var lastPos = down.position
+                    do {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change != null && change.pressed) {
+                            val delta = change.position - lastPos
+                            lastPos = change.position
+                            if (onDragDelta != null && (delta.x != 0f || delta.y != 0f)) {
+                                onDragDelta(delta.x, delta.y)
+                            }
+                            change.consume()
+                        } else {
+                            break
+                        }
+                    } while (true)
                     onPressChange(false)
                 }
             }

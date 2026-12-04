@@ -34,5 +34,6 @@
     <string name="cd_crouch_button">Agachar ou levantar</string>
     <string name="cd_melee_button">Golpe corpo a corpo ou execução tática</string>
     <string name="cd_skip_cutscene">Pular cena cinematográfica</string>
+    <string name="cd_shoulder_swap_button">Trocar lado do ombro da câmera</string>
     <string name="menu_horde">Modo Horda: Sobrevivência</string>
 </resources>

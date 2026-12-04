@@ -99,13 +99,16 @@ fun AuthScreen(
             .fillMaxSize()
             .background(AbyssalGraphite)
     ) {
-        // Full-bleed cinematic hero artwork (loaded from drawable-nodpi for low memory footprint)
-        Image(
-            painter = painterResource(id = R.drawable.img_title_hero_1796375817484),
-            contentDescription = stringResource(R.string.cd_title_hero),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        // Full-bleed cinematic hero artwork (unscaled decode prevents density-upscaling OOM)
+        val heroPainter = rememberSafeDrawablePainter(R.drawable.img_title_hero_1796407886937, maxDimPx = 1280)
+        if (heroPainter != null) {
+            Image(
+                painter = heroPainter,
+                contentDescription = stringResource(R.string.cd_title_hero),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Asymmetric tactical gradient overlay
         Box(

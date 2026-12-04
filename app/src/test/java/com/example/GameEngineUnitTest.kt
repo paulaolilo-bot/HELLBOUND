@@ -66,6 +66,28 @@ class GameEngineUnitTest {
     }
 
     @Test
+    fun tacticalPowerSlideAndShoulderSwapWork() {
+        val engine = GameEngine(chapterNumber = 1, profile = testProfile())
+        engine.input.moveY = 1.0f
+        engine.input.sprinting = true
+        repeat(18) { engine.update(0.03f) }
+        assertTrue("Player speed ratio should ramp up during sprint", engine.player.speedRatio > 0.65f)
+
+        // Pressing crouch while actively sprinting triggers Tactical Power Slide
+        engine.input.crouchPressed = true
+        engine.update(0.02f)
+        assertTrue("Slide timer should activate", engine.player.slideTimer > 0.4f)
+        assertEquals(PlayerAnimState.SLIDE, engine.player.animState)
+        assertTrue("HUD snapshot should report sliding", engine.buildHudSnapshot().isSliding)
+
+        // Shoulder swap flips camera shoulder sign
+        assertTrue("Default shoulder should be right", engine.buildHudSnapshot().isRightShoulder)
+        engine.input.swapShoulderPressed = true
+        engine.update(0.02f)
+        assertFalse("Shoulder should swap to left", engine.buildHudSnapshot().isRightShoulder)
+    }
+
+    @Test
     fun coverSystemSnapProtectionAndPeekWork() {
         val engine = GameEngine(chapterNumber = 1, profile = testProfile())
         val lowCover = engine.level.blocks.first { it.coverHeight == CoverHeight.LOW }

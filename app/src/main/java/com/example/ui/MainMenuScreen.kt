@@ -91,12 +91,15 @@ fun MainMenuScreen(
             .fillMaxSize()
             .background(AbyssalGraphite)
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.img_briefing_ops_1796375819423),
-            contentDescription = stringResource(R.string.cd_briefing_ops),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        val briefingPainter = rememberSafeDrawablePainter(R.drawable.img_briefing_ops_1796407906703, maxDimPx = 1280)
+        if (briefingPainter != null) {
+            Image(
+                painter = briefingPainter,
+                contentDescription = stringResource(R.string.cd_briefing_ops),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()

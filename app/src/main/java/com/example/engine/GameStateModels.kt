@@ -23,6 +23,7 @@ enum class PlayerAnimState {
     MELEE,
     EXECUTION,
     ROLL,
+    SLIDE,
     RELOAD,
     DOWNED,
     DEAD
@@ -114,7 +115,17 @@ data class PlayerState(
     var animState: PlayerAnimState = PlayerAnimState.IDLE,
     var animTime: Float = 0f,
     var muzzleFlashTimer: Float = 0f,
-    var dead: Boolean = false
+    var dead: Boolean = false,
+    // Fluid movement momentum, tactical slide & dynamic camera shoulder
+    var velX: Float = 0f,
+    var velZ: Float = 0f,
+    var speedRatio: Float = 0f,
+    var turnBankDeg: Float = 0f,
+    var slideTimer: Float = 0f,
+    var slideDirX: Float = 0f,
+    var slideDirZ: Float = -1f,
+    var cameraShoulderSign: Float = 1f,
+    var smoothedShoulderOffset: Float = 0.85f
 )
 
 data class AllyEntity(
@@ -312,6 +323,7 @@ class InputCommandState {
     @Volatile var grenadePressed: Boolean = false
     @Volatile var meleePressed: Boolean = false
     @Volatile var interactPressed: Boolean = false
+    @Volatile var swapShoulderPressed: Boolean = false
 
     @Synchronized
     fun addLookDelta(dxDeg: Float, dyDeg: Float) {
@@ -365,6 +377,8 @@ data class HudSnapshot(
     val canExecuteEnemy: Boolean = false,
     val isCrouching: Boolean = false,
     val isSprinting: Boolean = false,
+    val isSliding: Boolean = false,
+    val isRightShoulder: Boolean = true,
     val canSnapCover: Boolean = false,
     val canSwitchCover: Boolean = false,
     val isHoldingGrenade: Boolean = false,

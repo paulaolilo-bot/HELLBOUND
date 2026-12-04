@@ -1,5 +1,7 @@
 package com.example.ui
 
+import android.content.Context
+import android.graphics.BitmapFactory
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -43,10 +45,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -67,6 +72,7 @@ import com.example.engine.PbrMaterialSystem
 import com.example.engine.PlayerAnimState
 import com.example.engine.ShaderProgram
 import com.example.engine.SoldierCharacterRenderer
+import com.example.engine.TextureManager
 import com.example.ui.theme.AbyssalGraphite
 import com.example.ui.theme.CrimsonImpact
 import com.example.ui.theme.HudCyan
@@ -82,10 +88,35 @@ import kotlin.math.sin
 fun resolveCharacterPortraitRes(speakerName: String): Int {
     val upper = speakerName.uppercase()
     return when {
-        upper.contains("REYES") -> R.drawable.img_portrait_reyes_1796392776517
-        upper.contains("DORIA") -> R.drawable.img_portrait_doria_1796392775085
-        upper.contains("SATO") -> R.drawable.img_portrait_sato_1796392777587
-        else -> R.drawable.img_portrait_varga_1796392775104
+        upper.contains("REYES") -> R.drawable.img_portrait_reyes_1796407890350
+        upper.contains("DORIA") -> R.drawable.img_portrait_doria_1796407892040
+        upper.contains("SATO") -> R.drawable.img_portrait_sato_1796407889079
+        else -> R.drawable.img_portrait_varga_1796407890157
+    }
+}
+
+@Composable
+fun rememberSafeDrawablePainter(@DrawableRes resId: Int, maxDimPx: Int = 1280): Painter? {
+    val context = LocalContext.current
+    return remember(resId, maxDimPx) {
+        runCatching {
+            val bounds = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+                inScaled = false
+            }
+            BitmapFactory.decodeResource(context.resources, resId, bounds)
+            val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sample = 1
+            while (maxSide / (sample * 2) >= maxDimPx) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inScaled = false
+                inSampleSize = sample
+            }
+            val bmp = BitmapFactory.decodeResource(context.resources, resId, opts)
+            bmp?.let { BitmapPainter(it.asImageBitmap()) }
+        }.getOrNull()
     }
 }
 
@@ -98,6 +129,7 @@ fun CharacterPortraitAvatar(
     modifier: Modifier = Modifier
 ) {
     val resId = resolveCharacterPortraitRes(speaker)
+    val portraitPainter = rememberSafeDrawablePainter(resId, maxDimPx = 384)
     Box(
         modifier = modifier
             .size(size)
@@ -105,12 +137,14 @@ fun CharacterPortraitAvatar(
             .border(1.5.dp, accent, MaterialTheme.shapes.extraSmall)
             .background(AbyssalGraphite)
     ) {
-        Image(
-            painter = painterResource(id = resId),
-            contentDescription = "Retrato tático de $speaker",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        if (portraitPainter != null) {
+            Image(
+                painter = portraitPainter,
+                contentDescription = "Retrato tático de $speaker",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         if (showLiveDot) {
             Box(
                 modifier = Modifier
@@ -124,9 +158,9 @@ fun CharacterPortraitAvatar(
 }
 
 private enum class ShowcaseSubject(val shortLabel: String, val displayName: String, val subtitle: String) {
-    VARGA("VARGA", "SGT. LUCAS VARGA", "Armadura Pesada PBR"),
-    REYES("REYES", "CB. MARCUS REYES", "Reconhecimento & Suporte"),
-    ABYSSAL("ABISSAL", "BRUTAMONTE ABISSAL", "Quitina Orgânica + SSS")
+    VARGA("VARGA", "SGT. LUCAS VARGA", "Forças Especiais • Colete Kevlar 4K"),
+    REYES("REYES", "CB. MARCUS REYES", "Reconhecimento • Capacete FAST"),
+    ABYSSAL("ABISSAL", "BRUTAMONTE ABISSAL", "Anatomia Orgânica 4K + SSS")
 }
 
 private class ShowcaseVisualState {
@@ -143,13 +177,15 @@ private class ShowcaseVisualState {
 }
 
 private class CharacterShowcaseGLRenderer(
+    private val context: Context,
     private val state: ShowcaseVisualState
 ) : GLSurfaceView.Renderer {
 
     private val shader = ShaderProgram()
     private val meshes = MeshLibrary()
-    private val soldierRenderer = SoldierCharacterRenderer(shader, meshes)
-    private val enemyRenderer = EnemyCharacterRenderer(shader, meshes)
+    private val textures = TextureManager()
+    private val soldierRenderer = SoldierCharacterRenderer(shader, meshes, textures)
+    private val enemyRenderer = EnemyCharacterRenderer(shader, meshes, textures)
     private val xf = MatrixTransformStack()
     private val showcaseLights = Array(ShaderProgram.MAX_DYNAMIC_LIGHTS) { PbrDynamicLight() }
 
@@ -182,6 +218,7 @@ private class CharacterShowcaseGLRenderer(
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         shader.compile()
         meshes.init()
+        textures.init(context)
         lastNanos = System.nanoTime()
     }
 
@@ -263,14 +300,19 @@ private class CharacterShowcaseGLRenderer(
         GLES30.glUniform3f(shader.uSpotDir, -0.20f, -0.88f, -0.42f)
         GLES30.glUniform3f(shader.uSpotColor, 0.90f, 0.95f, 1.05f)
 
-        // Illuminated Tactical Armorer Pedestal (Brushed Titanium + Glowing Rim Ring)
+        // Textured Concrete & Steel Tactical Inspection Base
         val pedestalScale = if (isAbyssal) 1.92f else 1.55f
         xf.resetIdentity()
         xf.translate(0f, -0.09f, 0f)
-        xf.rotateY(elapsed * 10f)
-        xf.drawPart(shader, vpMatrix, meshes.octagonalPlate, pedestalScale, 0.14f, pedestalScale, 0.14f, 0.18f, 0.24f, 1f, 0f, 4, 0.88f, 0.24f, clearcoat = 0.35f)
+        xf.rotateY(elapsed * 8f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.cylinder, pedestalScale, 0.14f, pedestalScale,
+            0.52f, 0.54f, 0.56f, 1f, 0f, 2, 0.25f, 0.62f, clearcoat = 0.25f,
+            textures = textures, texSlot = TextureManager.TEX_ASPHALT,
+            texMode = ShaderProgram.TEX_MODE_TRIPLANAR_WORLD, uvScaleX = 0.65f, uvScaleY = 0.65f, texBlend = 0.88f
+        )
         xf.translate(0f, 0.075f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.cylinder, pedestalScale * 0.88f, 0.03f, pedestalScale * 0.88f, accentR, accentG, accentB, 0.88f, 1.0f, 6, 0.92f, 0.10f, clearcoat = 1f)
+        xf.drawPart(shader, vpMatrix, meshes.cylinder, pedestalScale * 0.90f, 0.025f, pedestalScale * 0.90f, accentR, accentG, accentB, 0.72f, 0.85f, 6, 0.5f, 0.15f, clearcoat = 1f, textures = textures)
 
         // Render Live Articulated Subject (Varga / Reyes / Organic Abyssal Juggernaut)
         when (state.subject) {
@@ -385,7 +427,7 @@ fun CharacterShowcase3DCard(
                         setEGLContextClientVersion(3)
                         runCatching { setEGLConfigChooser(8, 8, 8, 8, 16, 0) }
                         preserveEGLContextOnPause = true
-                        setRenderer(CharacterShowcaseGLRenderer(visualState))
+                        setRenderer(CharacterShowcaseGLRenderer(ctx, visualState))
                         renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
                         glViewRef = this
                     }

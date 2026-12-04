@@ -8,12 +8,11 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Hierarchical 3D transform stack + high-detail Gears-of-War-style heavy soldier,
- * weapon, and sentry turret renderer shared between live TPS gameplay and the
- * 360-degree Customization Showcase.
+ * Hierarchical 3D transform stack with integrated high-res PBR texture binding,
+ * shared across live TPS gameplay, detailed architectural maps, and the 360-degree Showcase.
  */
 class MatrixTransformStack {
-    private val stack = Array(16) { FloatArray(16) }
+    private val stack = Array(18) { FloatArray(16) }
     private var top = 0
     val mvpTemp = FloatArray(16)
 
@@ -68,21 +67,37 @@ class MatrixTransformStack {
         r: Float, g: Float, b: Float, a: Float = 1f,
         emissive: Float = 0f,
         patternMode: Int = 4,
-        metallic: Float = 0.78f,
-        roughness: Float = 0.28f,
+        metallic: Float = 0.25f,
+        roughness: Float = 0.58f,
         aoStrength: Float = 0.90f,
         subsurface: Float = -1f,
-        clearcoat: Float = -1f
+        clearcoat: Float = -1f,
+        textures: TextureManager? = null,
+        texSlot: Int = TextureManager.TEX_NONE,
+        texMode: Int = ShaderProgram.TEX_MODE_NONE,
+        uvScaleX: Float = 1f,
+        uvScaleY: Float = 1f,
+        texBlend: Float = 0.84f
     ) {
         val resolvedSubsurface = if (subsurface >= 0f) subsurface else when (patternMode) {
-            5 -> 0.45f // Organic Abyssal chitin carapace
+            7 -> 0.54f // Photorealistic human dermal subsurface scattering
+            5 -> 0.46f // Organic alien creature muscle & sinew SSS
             else -> 0.0f
         }
         val resolvedClearcoat = if (clearcoat >= 0f) clearcoat else when (patternMode) {
-            6 -> 1.0f  // Optical visor glass / glowing tactical LED cell
-            5 -> 0.68f // Moist organic Abyssal exoskeleton
-            4 -> 0.24f // Brushed heavy titanium/steel COG armor plating
-            else -> 0.04f // Matte ballistic kevlar undersuit / fabric pouches
+            6 -> 1.0f  // Optical rifle scope / wet eye highlight
+            5 -> 0.68f // Moist organic creature skin
+            7 -> 0.12f // Natural human skin oil/sweat satin finish
+            4 -> 0.16f // Weathered military gunmetal / Kevlar plate
+            else -> 0.03f // Matte ripstop BDU fabric & leather
+        }
+
+        if (textures != null && texMode != ShaderProgram.TEX_MODE_NONE) {
+            textures.bind(texSlot)
+            shader.setTextureState(texMode, uvScaleX, uvScaleY, texBlend)
+        } else {
+            textures?.bind(TextureManager.TEX_NONE)
+            shader.setTextureState(ShaderProgram.TEX_MODE_NONE, 1f, 1f, 0f)
         }
 
         push()
@@ -103,9 +118,20 @@ class MatrixTransformStack {
     }
 }
 
+/**
+ * Photorealistic Human Special-Forces Soldier Renderer (Sgt. Lucas Varga & Cabo Marcus Reyes).
+ *
+ * Designed strictly as realistic human infantry (NOT robots):
+ * - Smooth high-poly sculpted human head, face, eyes, brows, jaw, beard stubble, ears & hair/open FAST helmet
+ * - Dermal subsurface scattering on face, neck, and rolled-sleeve muscular forearms
+ * - Ripstop BDU combat shirt & cargo trousers with matte cloth texture & natural fold sheen
+ * - Contoured Kevlar Plate Carrier vest with real woven fabric + scratched gunmetal plates (TEX_TACTICAL_GEAR)
+ * - Tactical comms headset, assault rucksack, MOLLE pouches, knee pads, leather boots & authentic military firearms
+ */
 class SoldierCharacterRenderer(
     private val shader: ShaderProgram,
-    private val meshes: MeshLibrary
+    private val meshes: MeshLibrary,
+    private val textures: TextureManager? = null
 ) {
     private val xf = MatrixTransformStack()
 
@@ -128,282 +154,448 @@ class SoldierCharacterRenderer(
         muzzleFlashTimer: Float = 0f,
         recoilOffset: Float = 0f,
         isAiming: Boolean = false,
-        drawShadow: Boolean = true
+        drawShadow: Boolean = true,
+        speedRatio: Float = -1f,
+        aimPitchDeg: Float = 0f,
+        turnBankDeg: Float = 0f,
+        reloadProgress: Float = 0f
     ) {
-        // Ground contact shadow ellipse
+        // Soft grounded contact shadow
         if (drawShadow) {
             xf.resetIdentity()
-            xf.translate(x, y + 0.025f, z)
-            xf.drawPart(shader, vpMatrix, meshes.cylinder, 1.15f, 0.02f, 1.15f, 0.02f, 0.03f, 0.04f, 0.56f, 0f, 0, 0f, 0.9f)
+            xf.translate(x, y + 0.022f, z)
+            xf.drawPart(
+                shader, vpMatrix, meshes.cylinder, 1.02f, 0.015f, 1.02f,
+                0.015f, 0.02f, 0.025f, 0.54f, 0f, 0, 0f, 0.95f,
+                textures = textures
+            )
         }
 
-        val moving = animState == PlayerAnimState.WALK || animState == PlayerAnimState.RUN ||
-            animState == PlayerAnimState.SPRINT || animState == PlayerAnimState.COVER_MOVE
+        val effectiveSpeed = if (speedRatio >= 0f) {
+            speedRatio.coerceIn(0f, 1f)
+        } else {
+            when (animState) {
+                PlayerAnimState.SPRINT -> 1.0f
+                PlayerAnimState.RUN -> 0.72f
+                PlayerAnimState.WALK, PlayerAnimState.COVER_MOVE -> 0.42f
+                else -> 0f
+            }
+        }
+        val moving = effectiveSpeed > 0.05f &&
+            animState != PlayerAnimState.SLIDE &&
+            animState != PlayerAnimState.ROLL &&
+            animState != PlayerAnimState.DOWNED &&
+            animState != PlayerAnimState.DEAD
+
         val stridePhase = if (moving) sin(animTime) else 0f
         val strideCos = if (moving) cos(animTime) else 0f
-        val strideAmp = when (animState) {
-            PlayerAnimState.SPRINT -> 36f
-            PlayerAnimState.RUN -> 26f
-            PlayerAnimState.WALK, PlayerAnimState.COVER_MOVE -> 18f
-            else -> 0f
-        }
+        val strideAmp = (34f * effectiveSpeed).coerceIn(0f, 38f)
 
         val crouchDrop = when (animState) {
             PlayerAnimState.CROUCH, PlayerAnimState.COVER_IDLE, PlayerAnimState.COVER_MOVE -> -0.34f
-            PlayerAnimState.ROLL -> -0.52f
-            PlayerAnimState.DOWNED -> -0.62f
+            PlayerAnimState.SLIDE -> -0.56f
+            PlayerAnimState.ROLL -> -0.54f
+            PlayerAnimState.DOWNED -> -0.64f
             PlayerAnimState.DEAD -> -0.86f
             else -> 0f
         }
-        val bob = if (moving) abs(stridePhase) * 0.075f else sin(animTime * 2.1f) * 0.014f
+        val bob = if (moving) abs(stridePhase) * 0.068f * effectiveSpeed else sin(animTime * 1.9f) * 0.012f
         val leanSide = if (animState == PlayerAnimState.COVER_PEEK_SIDE) 0.34f else 0f
         val torsoPitch = when {
+            animState == PlayerAnimState.SLIDE -> 24f
             animState == PlayerAnimState.SPRINT -> -18f
             animState == PlayerAnimState.ROLL -> -62f
             animState == PlayerAnimState.VAULT -> -26f
-            animState == PlayerAnimState.CROUCH || animState == PlayerAnimState.COVER_IDLE || animState == PlayerAnimState.COVER_MOVE -> -20f
+            animState == PlayerAnimState.CROUCH || animState == PlayerAnimState.COVER_IDLE || animState == PlayerAnimState.COVER_MOVE -> -18f
             animState == PlayerAnimState.DOWNED -> -14f
-            isAiming -> -6f
-            else -> -3f
+            isAiming -> (-5f + aimPitchDeg * 0.42f).coerceIn(-22f, 18f)
+            else -> (-2f + aimPitchDeg * 0.25f).coerceIn(-16f, 14f)
         }
         val torsoTwist = when {
-            meleeTimer > 0f || executionTimer > 0f -> -32f
-            isAiming -> 10f
-            else -> 4f
+            meleeTimer > 0f || executionTimer > 0f -> -34f
+            animState == PlayerAnimState.SLIDE -> 16f
+            isAiming -> 14f
+            else -> 6f
         }
 
-        val undersuitR = armorRgb[0] * 0.36f
-        val undersuitG = armorRgb[1] * 0.38f
-        val undersuitB = armorRgb[2] * 0.42f
-        val darkSteelR = armorRgb[0] * 0.62f
-        val darkSteelG = armorRgb[1] * 0.64f
-        val darkSteelB = armorRgb[2] * 0.68f
+        // Authentic grounded military colors blended with equipped cosmetic palette (NO neon robot colors)
+        val uniformR = (0.24f + armorRgb[0] * 0.32f).coerceIn(0.18f, 0.56f)
+        val uniformG = (0.26f + armorRgb[1] * 0.32f).coerceIn(0.20f, 0.58f)
+        val uniformB = (0.22f + armorRgb[2] * 0.28f).coerceIn(0.18f, 0.54f)
+
+        val vestR = (0.34f + armorRgb[0] * 0.48f).coerceIn(0.24f, 0.78f)
+        val vestG = (0.36f + armorRgb[1] * 0.48f).coerceIn(0.24f, 0.78f)
+        val vestB = (0.32f + armorRgb[2] * 0.44f).coerceIn(0.22f, 0.76f)
+
+        val gearDarkR = 0.20f
+        val gearDarkG = 0.21f
+        val gearDarkB = 0.20f
+
+        val leatherR = 0.24f
+        val leatherG = 0.19f
+        val leatherB = 0.15f
+
+        // Natural human skin tone (slightly warmer tan for Cabo Reyes, rugged weathered tone for Sgt. Varga)
+        val skinR = if (isReconMedic) 0.76f else 0.88f
+        val skinG = if (isReconMedic) 0.56f else 0.69f
+        val skinB = if (isReconMedic) 0.44f else 0.56f
 
         xf.resetIdentity()
         xf.translate(x, y, z)
         xf.rotateY(-yawDeg)
         if (leanSide != 0f) xf.translate(leanSide, 0f, 0f)
+        if (turnBankDeg != 0f && animState != PlayerAnimState.DEAD) {
+            xf.rotateZ(turnBankDeg.coerceIn(-12f, 12f))
+        }
         if (animState == PlayerAnimState.DEAD) {
-            xf.translate(0f, 0.22f, 0f)
+            xf.translate(0f, 0.20f, 0f)
             xf.rotateX(84f)
         }
 
-        // === PELVIS / WAIST RIG (Root Joint) ===
-        val hipY = 0.88f + crouchDrop + bob
+        // === PELVIS / HIPS (Root Joint) ===
+        val hipY = 0.90f + crouchDrop + bob
         xf.push()
         xf.translate(0f, hipY, 0f)
 
-        // Heavy octagonal pelvic armor & codpiece
-        xf.drawPart(shader, vpMatrix, meshes.octagonalPlate, 0.44f, 0.22f, 0.34f, darkSteelR, darkSteelG, darkSteelB, 1f, 0f, 4, 0.78f, 0.32f)
-        xf.push()
-        xf.translate(0f, -0.05f, -0.15f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.18f, 0.20f, 0.10f, armorRgb[0], armorRgb[1], armorRgb[2], 1f, 0f, 4, 0.82f, 0.28f)
-        xf.pop()
+        // Ripstop tactical trouser pelvis + combat duty belt
+        xf.drawPart(
+            shader, vpMatrix, meshes.beveledArmor, 0.39f, 0.22f, 0.27f,
+            uniformR, uniformG, uniformB, 1f, 0f, 8, 0.02f, 0.84f,
+            textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 2f, uvScaleY = 1.5f, texBlend = 0.82f
+        )
 
-        // Tactical utility belt + 4 beveled ammo/grenade pouches
+        // Heavy nylon/leather duty belt + sculpted MOLLE pouches & combat knife sheath
         xf.push()
-        xf.translate(0f, 0.09f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.48f, 0.09f, 0.36f, 0.13f, 0.14f, 0.16f, 1f, 0f, 0, 0.25f, 0.68f)
-        // Belt buckle accent
-        xf.push(); xf.translate(0f, 0f, -0.185f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.12f, 0.08f, 0.04f, accentRgb[0], accentRgb[1], accentRgb[2], 1f, 0.1f, 4, 0.85f, 0.24f)
+        xf.translate(0f, 0.085f, 0f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.beveledArmor, 0.42f, 0.075f, 0.295f,
+            leatherR, leatherG, leatherB, 1f, 0f, 4, 0.14f, 0.66f,
+            textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 2.5f, uvScaleY = 0.5f, texBlend = 0.70f
+        )
+        // Brushed steel cobra belt buckle
+        xf.push(); xf.translate(0f, 0f, -0.148f)
+        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.085f, 0.06f, 0.028f, 0.45f, 0.44f, 0.40f, 1f, 0f, 4, 0.78f, 0.34f, textures = textures)
         xf.pop()
-        // Side & rear tactical pouches
+        // Side dump pouch & tactical canteen
         for (side in listOf(-1f, 1f)) {
-            xf.push(); xf.translate(side * 0.23f, -0.02f, -0.05f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.09f, 0.14f, 0.12f, 0.18f, 0.19f, 0.17f, 1f, 0f, 0, 0.18f, 0.75f)
-            xf.pop()
-            xf.push(); xf.translate(side * 0.15f, -0.02f, 0.17f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.11f, 0.13f, 0.08f, 0.16f, 0.17f, 0.18f, 1f, 0f, 0, 0.22f, 0.72f)
+            xf.push(); xf.translate(side * 0.21f, -0.02f, -0.02f)
+            xf.drawPart(
+                shader, vpMatrix, meshes.beveledArmor, 0.085f, 0.135f, 0.115f,
+                vestR * 0.85f, vestG * 0.85f, vestB * 0.85f, 1f, 0f, 8, 0.05f, 0.82f,
+                textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR,
+                texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.5f, uvScaleY = 1.5f, texBlend = 0.80f
+            )
             xf.pop()
         }
         xf.pop()
 
-        // === ARTICULATED LEGS (Hip -> Thigh -> Knee -> Shin Greave -> Heavy Boot) ===
+        // === ARTICULATED HUMAN LEGS (Cargo Trousers + Knee Pads + Leather Combat Boots) ===
         val leftThighPitch = when {
+            animState == PlayerAnimState.SLIDE -> -78f
             animState == PlayerAnimState.DOWNED -> -68f
             animState == PlayerAnimState.CROUCH || animState == PlayerAnimState.COVER_IDLE -> -46f
             animState == PlayerAnimState.VAULT -> -52f
             else -> stridePhase * strideAmp
         }
         val rightThighPitch = when {
+            animState == PlayerAnimState.SLIDE -> 24f
             animState == PlayerAnimState.DOWNED -> -18f
             animState == PlayerAnimState.CROUCH || animState == PlayerAnimState.COVER_IDLE -> -22f
             animState == PlayerAnimState.VAULT -> 28f
             else -> -stridePhase * strideAmp
         }
         val leftKneeBend = when {
+            animState == PlayerAnimState.SLIDE -> 14f
             animState == PlayerAnimState.DOWNED -> 78f
             animState == PlayerAnimState.CROUCH || animState == PlayerAnimState.COVER_IDLE -> 64f
-            else -> ((-strideCos).coerceAtLeast(0f) * 34f + 8f)
+            else -> ((-strideCos).coerceAtLeast(0f) * 34f * effectiveSpeed + 6f)
         }
         val rightKneeBend = when {
+            animState == PlayerAnimState.SLIDE -> 98f
             animState == PlayerAnimState.DOWNED -> 90f
             animState == PlayerAnimState.CROUCH || animState == PlayerAnimState.COVER_IDLE -> 54f
-            else -> ((strideCos).coerceAtLeast(0f) * 34f + 8f)
+            else -> ((strideCos).coerceAtLeast(0f) * 34f * effectiveSpeed + 6f)
         }
 
-        drawArticulatedLeg(vpMatrix, -0.165f, leftThighPitch, leftKneeBend, armorRgb, accentRgb, undersuitR, undersuitG, undersuitB, darkSteelR, darkSteelG, darkSteelB, hasHolster = false)
-        drawArticulatedLeg(vpMatrix, 0.165f, rightThighPitch, rightKneeBend, armorRgb, accentRgb, undersuitR, undersuitG, undersuitB, darkSteelR, darkSteelG, darkSteelB, hasHolster = true)
+        drawHumanLeg(vpMatrix, -0.14f, leftThighPitch, leftKneeBend, uniformR, uniformG, uniformB, vestR, vestG, vestB, leatherR, leatherG, leatherB, hasHolster = false)
+        drawHumanLeg(vpMatrix, 0.14f, rightThighPitch, rightKneeBend, uniformR, uniformG, uniformB, vestR, vestG, vestB, leatherR, leatherG, leatherB, hasHolster = true)
 
-        // === HEAVY ARMORED TORSO (Gears-of-War V-Taper Cuirass + LED Cells + Backpack) ===
+        // === ATHLETIC HUMAN TORSO + KEVLAR PLATE CARRIER VEST + ASSAULT RUCKSACK ===
         xf.push()
-        xf.translate(0f, 0.14f, 0f)
+        xf.translate(0f, 0.11f, 0f)
         xf.rotateX(torsoPitch)
         xf.rotateY(torsoTwist)
 
-        // Sculpted V-taper ballistic cuirass
+        // Sculpted athletic human torso in tactical BDU combat shirt
         xf.push()
         xf.translate(0f, 0.28f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.taperedChest, 0.64f, 0.56f, 0.44f, armorRgb[0], armorRgb[1], armorRgb[2], 1f, 0f, 4, 0.80f, 0.30f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.humanTorso, 0.56f, 0.54f, 0.42f,
+            uniformR * 1.05f, uniformG * 1.05f, uniformB * 1.05f, 1f, 0f, 8, 0.02f, 0.85f,
+            textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 2.4f, uvScaleY = 2.2f, texBlend = 0.86f
+        )
 
-        // Layered front pectoral beveled armor plates (Left & Right)
-        for (side in listOf(-1f, 1f)) {
+        // Contoured Kevlar Plate Carrier Ballistic Vest (4K woven Kevlar + scratched gunmetal plates!)
+        xf.push()
+        xf.translate(0f, 0.02f, 0f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.tacticalVest, 0.52f, 0.44f, 0.42f,
+            vestR, vestG, vestB, 1f, 0f, 4, 0.24f, 0.62f,
+            textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 2.2f, uvScaleY = 2.0f, texBlend = 0.90f
+        )
+
+        // 3 Front MOLLE rifle magazine pouches across chest rig
+        for (i in -1..1) {
             xf.push()
-            xf.translate(side * 0.135f, 0.06f, -0.20f)
-            xf.rotateY(side * -14f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.23f, 0.24f, 0.08f, armorRgb[0] * 1.08f, armorRgb[1] * 1.08f, armorRgb[2] * 1.08f, 1f, 0f, 4, 0.84f, 0.26f)
+            xf.translate(i * 0.088f, -0.07f, -0.175f)
+            xf.drawPart(
+                shader, vpMatrix, meshes.beveledArmor, 0.072f, 0.14f, 0.055f,
+                vestR * 0.86f, vestG * 0.86f, vestB * 0.86f, 1f, 0f, 8, 0.06f, 0.80f,
+                textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR,
+                texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.2f, uvScaleY = 1.2f, texBlend = 0.82f
+            )
             xf.pop()
         }
 
-        // Front central sternum armored badge + glowing tactical LED chest chevron
-        xf.push()
-        xf.translate(0f, 0.08f, -0.24f)
-        xf.drawPart(shader, vpMatrix, meshes.octagonalPlate, 0.14f, 0.15f, 0.06f, darkSteelR, darkSteelG, darkSteelB, 1f, 0f, 4, 0.86f, 0.25f)
-        xf.translate(0f, 0f, -0.025f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.075f, 0.075f, 0.03f, ledRgb[0], ledRgb[1], ledRgb[2], 1f, 1.0f, 6, 0.9f, 0.12f)
-        xf.pop()
-
-        // Armored collar gorget with twin collar LED indicator strips (Gears signature!)
-        xf.push()
-        xf.translate(0f, 0.28f, 0.01f)
-        xf.drawPart(shader, vpMatrix, meshes.octagonalPlate, 0.36f, 0.10f, 0.34f, darkSteelR, darkSteelG, darkSteelB, 1f, 0f, 4, 0.82f, 0.28f)
+        // Shoulder ballistic webbing straps + squad tactical morale patch (accent trim)
         for (side in listOf(-1f, 1f)) {
             xf.push()
-            xf.translate(side * 0.14f, 0.03f, -0.14f)
-            xf.rotateY(side * -24f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.08f, 0.035f, 0.04f, ledRgb[0], ledRgb[1], ledRgb[2], 1f, 1.0f, 6, 0.9f, 0.12f)
+            xf.translate(side * 0.145f, 0.21f, 0f)
+            xf.drawPart(
+                shader, vpMatrix, meshes.beveledArmor, 0.078f, 0.055f, 0.24f,
+                gearDarkR, gearDarkG, gearDarkB, 1f, 0f, 8, 0.08f, 0.78f,
+                textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR,
+                texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1f, uvScaleY = 2f, texBlend = 0.75f
+            )
             xf.pop()
         }
+
+        // Tactical Field Radio Pack + Flexible Whip Antenna on back-left shoulder
+        xf.push()
+        xf.translate(-0.15f, 0.08f, 0.18f)
+        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.085f, 0.15f, 0.065f, 0.16f, 0.17f, 0.18f, 1f, 0f, 4, 0.55f, 0.45f, textures = textures)
+        xf.translate(0f, 0.26f, 0f)
+        xf.rotateZ(7f)
+        xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.014f, 0.42f, 0.014f, 0.15f, 0.16f, 0.17f, 1f, 0f, 4, 0.65f, 0.42f, textures = textures)
         xf.pop()
 
-        // === DETAILED BACKPACK & DORSAL LED SPINE (Hero View in Over-the-Shoulder TPS!) ===
+        // Authentic Military Canvas/Nylon Assault Rucksack on Back (Hero TPS View — NO glowing robot bars!)
         xf.push()
-        xf.translate(0f, 0.04f, 0.24f)
-        // Main milled armored pack body
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.40f, 0.44f, 0.18f, darkSteelR, darkSteelG, darkSteelB, 1f, 0f, 4, 0.82f, 0.30f)
-        // Upper thruster / vent hood
-        xf.push(); xf.translate(0f, 0.18f, 0.03f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.32f, 0.13f, 0.15f, accentRgb[0] * 0.8f, accentRgb[1] * 0.8f, accentRgb[2] * 0.8f, 1f, 0.05f, 4, 0.85f, 0.25f)
+        xf.translate(0.02f, -0.01f, 0.205f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.beveledArmor, 0.34f, 0.38f, 0.17f,
+            vestR * 0.88f, vestG * 0.88f, vestB * 0.84f, 1f, 0f, 8, 0.04f, 0.84f,
+            textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.8f, uvScaleY = 1.8f, texBlend = 0.88f
+        )
+        // Lower rear tactical zippered pouch
+        xf.push(); xf.translate(0f, -0.10f, 0.085f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.beveledArmor, 0.26f, 0.14f, 0.08f,
+            uniformR * 0.92f, uniformG * 0.92f, uniformB * 0.92f, 1f, 0f, 8, 0.04f, 0.85f,
+            textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.6f, uvScaleY = 1.2f, texBlend = 0.85f
+        )
         xf.pop()
-        // Iconic dual glowing vertical COG energy strips on back armor!
-        for (side in listOf(-1f, 1f)) {
-            xf.push()
-            xf.translate(side * 0.11f, -0.02f, 0.095f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.042f, 0.28f, 0.03f, ledRgb[0], ledRgb[1], ledRgb[2], 1f, 1.0f, 6, 0.92f, 0.10f)
-            xf.pop()
-        }
-        // Central dorsal circular core cell
-        xf.push(); xf.translate(0f, 0.02f, 0.098f)
-        xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.11f, 0.11f, 0.05f, ledRgb[0], ledRgb[1], ledRgb[2], 1f, 1.0f, 6, 0.9f, 0.10f)
+        // Rolled tactical tarp / sleeping bedroll strapped across top of pack
+        xf.push(); xf.translate(0f, 0.18f, 0.02f); xf.rotateZ(90f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.capsule, 0.095f, 0.33f, 0.095f,
+            0.28f, 0.31f, 0.24f, 1f, 0f, 8, 0.02f, 0.88f,
+            textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 2f, uvScaleY = 1.5f, texBlend = 0.82f
+        )
         xf.pop()
-        // Cabo Reyes distinct tall tactical squad radio antenna + medic cross cell
+        // Subtle subdued cloth squad patch on pack (red medic cross for Reyes, amber chevron for Varga)
+        xf.push(); xf.translate(0f, 0.05f, 0.092f)
         if (isReconMedic) {
-            xf.push()
-            xf.translate(-0.18f, 0.36f, 0.04f)
-            xf.rotateZ(8f)
-            xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.022f, 0.44f, 0.022f, 0.22f, 0.26f, 0.32f, 1f, 0f, 4, 0.85f, 0.28f)
-            xf.translate(0f, 0.23f, 0f)
-            xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.055f, 0.055f, 0.055f, 0.20f, 0.96f, 0.72f, 1f, 1.0f, 6, 0.9f, 0.10f)
-            xf.pop()
+            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.09f, 0.03f, 0.015f, 0.78f, 0.18f, 0.16f, 1f, 0f, 8, 0.02f, 0.80f, textures = textures)
+            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.03f, 0.09f, 0.015f, 0.78f, 0.18f, 0.16f, 1f, 0f, 8, 0.02f, 0.80f, textures = textures)
+        } else {
+            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.10f, 0.05f, 0.015f, accentRgb[0] * 0.75f, accentRgb[1] * 0.75f, accentRgb[2] * 0.75f, 1f, 0f, 8, 0.05f, 0.78f, textures = textures)
         }
-        xf.pop() // end backpack
-
-        // === SCULPTED HEAD & TACTICAL COMBAT HELMET ===
-        xf.push()
-        xf.translate(0f, 0.36f, 0f)
-        // Armored neck seal
-        xf.drawPart(shader, vpMatrix, meshes.capsule, 0.16f, 0.16f, 0.16f, undersuitR, undersuitG, undersuitB, 1f, 0f, 0, 0.20f, 0.72f)
-        xf.translate(0f, 0.14f, -0.01f)
-        xf.rotateY(-torsoTwist * 0.65f) // Head keeps looking forward along aim!
-        // Domed sculpted helmet shell
-        xf.drawPart(shader, vpMatrix, meshes.helmetDome, 0.36f, 0.36f, 0.39f, armorRgb[0] * 1.06f, armorRgb[1] * 1.06f, armorRgb[2] * 1.06f, 1f, 0f, 4, 0.82f, 0.26f)
-        // Top armored ridge crest
-        xf.push(); xf.translate(0f, 0.165f, 0.01f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.09f, 0.06f, 0.29f, accentRgb[0] * 0.9f, accentRgb[1] * 0.9f, accentRgb[2] * 0.9f, 1f, 0.05f, 4, 0.85f, 0.24f)
         xf.pop()
-        // Cheek/respirator armored jaw plates
+        xf.pop() // end rucksack
+        xf.pop() // end vest
+
+        // === REALISTIC HUMAN NECK, HEAD, FACE, EYES, HAIR / OPEN TACTICAL HELMET ===
+        xf.push()
+        xf.translate(0f, 0.31f, -0.01f)
+        // Sculpted human neck (real skin + tactical scarf/shemagh collar)
+        xf.drawPart(
+            shader, vpMatrix, meshes.anatomicalLimb, 0.135f, 0.15f, 0.135f,
+            skinR * 0.94f, skinG * 0.94f, skinB * 0.94f, 1f, 0f, 7, 0f, 0.48f,
+            textures = textures, texSlot = TextureManager.TEX_HUMAN_SKIN,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.5f, uvScaleY = 1.5f, texBlend = 0.72f
+        )
+        // Rugged military shemagh / collar wrap at base of neck
+        xf.push(); xf.translate(0f, -0.035f, 0f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.beveledArmor, 0.21f, 0.075f, 0.20f,
+            0.30f, 0.28f, 0.24f, 1f, 0f, 8, 0.02f, 0.88f,
+            textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 2f, uvScaleY = 1f, texBlend = 0.80f
+        )
+        xf.pop()
+
+        // Head pivot (tracks player look direction cleanly!)
+        xf.translate(0f, 0.155f, -0.01f)
+        xf.rotateY(-torsoTwist * 0.70f)
+        xf.rotateX((aimPitchDeg * 0.35f).coerceIn(-18f, 18f))
+
+        // High-poly sculpted human head with realistic dermal SSS skin
+        xf.drawPart(
+            shader, vpMatrix, meshes.humanHead, 0.27f, 0.295f, 0.285f,
+            skinR, skinG, skinB, 1f, 0f, 7, 0f, 0.45f,
+            textures = textures, texSlot = TextureManager.TEX_HUMAN_SKIN,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.2f, uvScaleY = 1.2f, texBlend = 0.62f
+        )
+
+        // Realistic Human Facial Features (Brows, Eyes with Sclera + Iris, Rugged Beard/Stubble, Ears)
+        val hairR = if (isReconMedic) 0.10f else 0.14f
+        val hairG = if (isReconMedic) 0.09f else 0.11f
+        val hairB = if (isReconMedic) 0.08f else 0.09f
+
+        // Sculpted Eyebrows
         for (side in listOf(-1f, 1f)) {
             xf.push()
-            xf.translate(side * 0.135f, -0.055f, -0.10f)
-            xf.rotateY(side * -22f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.09f, 0.11f, 0.14f, darkSteelR, darkSteelG, darkSteelB, 1f, 0f, 4, 0.82f, 0.28f)
+            xf.translate(side * 0.038f, 0.042f, -0.122f)
+            xf.rotateZ(side * -8f)
+            xf.drawPart(shader, vpMatrix, meshes.capsule, 0.036f, 0.011f, 0.014f, hairR, hairG, hairB, 1f, 0f, 8, 0f, 0.85f, textures = textures)
+            xf.pop()
+
+            // Realistic Human Eyes (Sclera + Dark Iris)
+            xf.push()
+            xf.translate(side * 0.036f, 0.022f, -0.114f)
+            xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.023f, 0.016f, 0.018f, 0.90f, 0.88f, 0.86f, 1f, 0f, 4, 0f, 0.14f, clearcoat = 0.85f, textures = textures)
+            xf.translate(0f, 0f, -0.008f)
+            xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.013f, 0.013f, 0.009f, 0.10f, 0.13f, 0.15f, 1f, 0f, 4, 0.05f, 0.08f, clearcoat = 0.95f, textures = textures)
+            xf.pop()
+
+            // Human Ears + Peltor ComTac Tactical Comms Headset Ear-Cups
+            xf.push()
+            xf.translate(side * 0.112f, 0.005f, 0.008f)
+            xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.036f, 0.072f, 0.060f, 0.18f, 0.20f, 0.17f, 1f, 0f, 4, 0.22f, 0.56f, textures = textures)
             xf.pop()
         }
-        // Optical glowing helmet visor (front -Z)
+
+        // Tactical Radio Boom Microphone curving across left cheek
+        xf.push()
+        xf.translate(-0.088f, -0.042f, -0.072f)
+        xf.rotateY(-36f)
+        xf.rotateZ(74f)
+        xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.009f, 0.095f, 0.009f, 0.12f, 0.13f, 0.14f, 1f, 0f, 4, 0.4f, 0.5f, textures = textures)
+        xf.pop()
+
+        // Rugged Veteran Short Beard / Stubble Jaw Contour (Sgt. Lucas Varga signature grit!)
+        if (!isReconMedic) {
+            xf.push()
+            xf.translate(0f, -0.068f, -0.065f)
+            xf.drawPart(shader, vpMatrix, meshes.humanHead, 0.228f, 0.145f, 0.205f, 0.22f, 0.18f, 0.15f, 1f, 0f, 8, 0f, 0.88f, textures = textures)
+            xf.pop()
+        }
+
+        // Headgear: Rugged Veteran Bandana + Cropped Hair (Varga) vs Open-Face Spec-Ops FAST Helmet (Reyes)
         if (isReconMedic) {
-            // Dual-slit glowing recon visor for Cabo Reyes
+            // Open-face Special Forces FAST Ballistic Helmet (leaves full human face visible!)
+            xf.push()
+            xf.translate(0f, 0.025f, 0.006f)
+            xf.drawPart(
+                shader, vpMatrix, meshes.openCombatHelmet, 0.30f, 0.295f, 0.31f,
+                vestR * 0.92f, vestG * 0.92f, vestB * 0.92f, 1f, 0f, 4, 0.18f, 0.55f,
+                textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR,
+                texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.6f, uvScaleY = 1.6f, texBlend = 0.85f
+            )
+            // Front NVG mount bracket on helmet forehead
+            xf.push(); xf.translate(0f, 0.085f, -0.155f)
+            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.055f, 0.052f, 0.032f, 0.16f, 0.17f, 0.18f, 1f, 0f, 4, 0.72f, 0.36f, textures = textures)
+            xf.pop()
+            xf.pop()
+
+            // Dark ballistic eye-protection sunglasses (tinted glass — realistic, NOT glowing robot!)
             for (side in listOf(-1f, 1f)) {
                 xf.push()
-                xf.translate(side * 0.065f, 0.015f, -0.175f)
-                xf.rotateY(side * -16f)
-                xf.rotateZ(side * -8f)
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.11f, 0.052f, 0.04f, visorRgb[0], visorRgb[1], visorRgb[2], 1f, 1.0f, 6, 0.95f, 0.08f)
+                xf.translate(side * 0.038f, 0.022f, -0.132f)
+                xf.rotateY(side * -14f)
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.056f, 0.032f, 0.015f, 0.08f, 0.12f, 0.14f, 0.92f, 0f, 4, 0.35f, 0.10f, clearcoat = 0.95f, textures = textures)
                 xf.pop()
             }
         } else {
-            // Iconic wide armored Varga combat visor
+            // Sgt. Lucas Varga: Cropped rugged dark military hair + dark combat bandana (classic Gears veteran!)
             xf.push()
-            xf.translate(0f, 0.018f, -0.178f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.24f, 0.088f, 0.05f, visorRgb[0], visorRgb[1], visorRgb[2], 1f, 1.0f, 6, 0.95f, 0.08f)
+            xf.translate(0f, 0.016f, 0.004f)
+            xf.drawPart(shader, vpMatrix, meshes.hairCap, 0.278f, 0.288f, 0.295f, hairR, hairG, hairB, 1f, 0f, 8, 0.02f, 0.86f, textures = textures)
+            xf.pop()
+
+            // Tied Tactical Combat Bandana around forehead (tinted subtly by equipped visor/accent cosmetic)
+            xf.push()
+            xf.translate(0f, 0.072f, 0.002f)
+            xf.drawPart(
+                shader, vpMatrix, meshes.cylinder, 0.258f, 0.058f, 0.278f,
+                (0.16f + visorRgb[0] * 0.18f).coerceAtMost(0.45f),
+                (0.18f + visorRgb[1] * 0.18f).coerceAtMost(0.45f),
+                (0.20f + visorRgb[2] * 0.18f).coerceAtMost(0.45f),
+                1f, 0f, 8, 0.02f, 0.86f,
+                textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+                texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 2.5f, uvScaleY = 0.5f, texBlend = 0.78f
+            )
+            // Resting ballistic goggles pushed up on forehead bandana
+            for (side in listOf(-1f, 1f)) {
+                xf.push()
+                xf.translate(side * 0.044f, 0.012f, -0.142f)
+                xf.rotateY(side * -14f)
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.068f, 0.042f, 0.026f, 0.14f, 0.15f, 0.16f, 1f, 0f, 4, 0.45f, 0.24f, clearcoat = 0.85f, textures = textures)
+                xf.pop()
+            }
             xf.pop()
         }
-        // Tactical helmet rangefinder module on left temple
-        xf.push()
-        xf.translate(-0.175f, 0.05f, -0.03f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.05f, 0.09f, 0.11f, darkSteelR, darkSteelG, darkSteelB, 1f, 0f, 4, 0.8f, 0.3f)
-        xf.translate(0f, 0.02f, -0.06f)
-        xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.032f, 0.032f, 0.032f, ledRgb[0], ledRgb[1], ledRgb[2], 1f, 1.0f, 6, 0.9f, 0.1f)
-        xf.pop()
         xf.pop() // end head
 
-        // === MASSIVE GEARS-STYLE LAYERED SHOULDER PAULDRONS & ARTICULATED ARMS ===
+        // === MUSCULAR HUMAN ARMS (Rolled Sleeves + Exposed Skin Forearms + Tactical Gloves) ===
         val isMeleeActive = meleeTimer > 0f || executionTimer > 0f
+        val reloadLift = if (reloadProgress > 0.01f) sin(reloadProgress * Math.PI).toFloat() * 28f else 0f
         val rShoulderPitch = when {
-            isMeleeActive -> 74f
-            isAiming -> 68f + recoilOffset * 6f
-            animState == PlayerAnimState.SPRINT -> 22f - stridePhase * 28f
-            else -> 44f + recoilOffset * 5f
+            isMeleeActive -> 76f
+            animState == PlayerAnimState.SLIDE -> 58f
+            isAiming -> (68f + aimPitchDeg * 0.55f + recoilOffset * 5f).coerceIn(32f, 98f)
+            animState == PlayerAnimState.SPRINT -> 26f - stridePhase * 22f
+            else -> 46f + recoilOffset * 4.5f - reloadLift * 0.4f
         }
         val rElbowBend = when {
-            isMeleeActive -> 20f
-            isAiming -> 28f
-            else -> 42f
+            isMeleeActive -> 18f
+            isAiming -> 30f
+            else -> 44f + reloadLift * 0.6f
         }
         val lShoulderPitch = when {
-            isMeleeActive -> -18f
-            isAiming -> 64f + recoilOffset * 5f
-            animState == PlayerAnimState.SPRINT -> 24f + stridePhase * 28f
-            else -> 48f
+            isMeleeActive -> -16f
+            reloadProgress > 0.01f -> 56f + reloadLift
+            animState == PlayerAnimState.SLIDE -> 52f
+            isAiming -> (65f + aimPitchDeg * 0.55f + recoilOffset * 4.5f).coerceIn(30f, 96f)
+            animState == PlayerAnimState.SPRINT -> 28f + stridePhase * 22f
+            else -> 50f
         }
         val lElbowBend = when {
-            isMeleeActive -> 45f
+            isMeleeActive -> 44f
+            reloadProgress > 0.01f -> 72f + reloadLift * 0.5f
             isAiming -> 48f
-            else -> 58f
+            else -> 56f
         }
 
-        // Left Shoulder & Arm (with wrist tactical display LED)
-        drawArticulatedArm(
+        // Left Human Arm (Supporting Weapon Forend)
+        drawHumanArm(
             vpMatrix = vpMatrix,
             side = -1f,
             shoulderPitch = lShoulderPitch,
-            shoulderYaw = if (isAiming || !isMeleeActive) 26f else -10f,
+            shoulderYaw = if (isAiming || !isMeleeActive) 28f else -8f,
             elbowBend = lElbowBend,
-            armorRgb = armorRgb,
-            accentRgb = accentRgb,
-            ledRgb = ledRgb,
-            undersuitR = undersuitR, undersuitG = undersuitG, undersuitB = undersuitB,
-            darkSteelR = darkSteelR, darkSteelG = darkSteelG, darkSteelB = darkSteelB,
+            uniformR = uniformR, uniformG = uniformG, uniformB = uniformB,
+            vestR = vestR, vestG = vestG, vestB = vestB,
+            skinR = skinR, skinG = skinG, skinB = skinB,
+            leatherR = leatherR, leatherG = leatherG, leatherB = leatherB,
             weaponCategory = null,
             camoRgb = camoRgb,
             camoAccentRgb = camoAccentRgb,
@@ -412,18 +604,17 @@ class SoldierCharacterRenderer(
             muzzleFlashTimer = 0f
         )
 
-        // Right Shoulder, Arm & Equipped Multi-Part 3D Weapon / Energy Blade
-        drawArticulatedArm(
+        // Right Human Arm + Authentic Military Weapon / Combat Knife
+        drawHumanArm(
             vpMatrix = vpMatrix,
             side = 1f,
             shoulderPitch = rShoulderPitch,
-            shoulderYaw = if (isMeleeActive) -12f else -14f,
+            shoulderYaw = if (isMeleeActive) -10f else -14f,
             elbowBend = rElbowBend,
-            armorRgb = armorRgb,
-            accentRgb = accentRgb,
-            ledRgb = ledRgb,
-            undersuitR = undersuitR, undersuitG = undersuitG, undersuitB = undersuitB,
-            darkSteelR = darkSteelR, darkSteelG = darkSteelG, darkSteelB = darkSteelB,
+            uniformR = uniformR, uniformG = uniformG, uniformB = uniformB,
+            vestR = vestR, vestG = vestG, vestB = vestB,
+            skinR = skinR, skinG = skinG, skinB = skinB,
+            leatherR = leatherR, leatherG = leatherG, leatherB = leatherB,
             weaponCategory = weaponCategory,
             camoRgb = camoRgb,
             camoAccentRgb = camoAccentRgb,
@@ -437,84 +628,104 @@ class SoldierCharacterRenderer(
         xf.pop() // end pelvis
     }
 
-    private fun drawArticulatedLeg(
+    private fun drawHumanLeg(
         vpMatrix: FloatArray,
         hipX: Float,
         thighPitch: Float,
         kneeBend: Float,
-        armorRgb: FloatArray,
-        accentRgb: FloatArray,
-        undersuitR: Float, undersuitG: Float, undersuitB: Float,
-        darkSteelR: Float, darkSteelG: Float, darkSteelB: Float,
+        uniformR: Float, uniformG: Float, uniformB: Float,
+        vestR: Float, vestG: Float, vestB: Float,
+        leatherR: Float, leatherG: Float, leatherB: Float,
         hasHolster: Boolean
     ) {
         xf.push()
-        xf.translate(hipX, -0.06f, 0f)
+        xf.translate(hipX, -0.05f, 0f)
         xf.rotateX(thighPitch)
 
-        // Hip joint ball
-        xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.17f, 0.17f, 0.17f, undersuitR, undersuitG, undersuitB, 1f, 0f, 0, 0.25f, 0.7f)
+        // Smooth hip-to-thigh anatomical blend
+        xf.drawPart(
+            shader, vpMatrix, meshes.smoothSphere, 0.175f, 0.175f, 0.175f,
+            uniformR, uniformG, uniformB, 1f, 0f, 8, 0.02f, 0.85f,
+            textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.5f, uvScaleY = 1.5f, texBlend = 0.84f
+        )
 
-        // Muscular armored thigh
+        // Sculpted muscular thigh in ripstop cargo trousers
         xf.push()
-        xf.translate(0f, -0.20f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.capsule, 0.22f, 0.42f, 0.24f, undersuitR * 1.15f, undersuitG * 1.15f, undersuitB * 1.15f, 1f, 0f, 0, 0.30f, 0.65f)
-        // Outer & front chamfered thigh armor plates
-        xf.push(); xf.translate(0f, 0.01f, -0.06f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.23f, 0.32f, 0.16f, armorRgb[0] * 0.92f, armorRgb[1] * 0.92f, armorRgb[2] * 0.92f, 1f, 0f, 4, 0.78f, 0.32f)
-        xf.pop()
+        xf.translate(0f, -0.21f, 0f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.anatomicalLimb, 0.24f, 0.44f, 0.25f,
+            uniformR, uniformG, uniformB, 1f, 0f, 8, 0.02f, 0.85f,
+            textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 2.0f, uvScaleY = 2.2f, texBlend = 0.86f
+        )
+        // Drop-leg Kydex pistol holster & thigh strap on right leg
         if (hasHolster) {
-            xf.push(); xf.translate(0.125f, 0.02f, 0f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.07f, 0.20f, 0.13f, 0.14f, 0.15f, 0.16f, 1f, 0f, 4, 0.55f, 0.45f)
+            xf.push(); xf.translate(0.11f, 0.02f, -0.01f)
+            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.065f, 0.18f, 0.12f, 0.16f, 0.17f, 0.16f, 1f, 0f, 4, 0.25f, 0.52f, textures = textures)
             xf.pop()
         }
         xf.pop()
 
-        // Knee joint & Heavy Octagonal Knee Pad -> Lower Leg
+        // Knee Joint + Contoured Soft Tactical Knee Pad
         xf.push()
-        xf.translate(0f, -0.40f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.16f, 0.16f, 0.16f, darkSteelR, darkSteelG, darkSteelB, 1f, 0f, 4, 0.75f, 0.35f)
-        xf.push(); xf.translate(0f, 0.01f, -0.115f)
-        xf.drawPart(shader, vpMatrix, meshes.octagonalPlate, 0.18f, 0.18f, 0.09f, accentRgb[0] * 0.92f, accentRgb[1] * 0.92f, accentRgb[2] * 0.92f, 1f, 0.04f, 4, 0.85f, 0.25f)
+        xf.translate(0f, -0.42f, 0f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.smoothSphere, 0.155f, 0.155f, 0.16f,
+            uniformR * 0.92f, uniformG * 0.92f, uniformB * 0.92f, 1f, 0f, 8, 0.02f, 0.85f,
+            textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.4f, uvScaleY = 1.4f, texBlend = 0.82f
+        )
+        // Curved molded knee pad cap
+        xf.push(); xf.translate(0f, 0.01f, -0.088f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.pauldron, 0.135f, 0.145f, 0.08f,
+            vestR * 0.65f, vestG * 0.65f, vestB * 0.65f, 1f, 0f, 4, 0.14f, 0.55f,
+            textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.2f, uvScaleY = 1.2f, texBlend = 0.78f
+        )
         xf.pop()
 
-        // Knee flexion rotation for shin & boot
+        // Lower Leg Flexion
         xf.rotateX(-kneeBend)
 
-        // Heavy armored shin greave (Gears bulky lower leg armor!)
+        // Sculpted Calf / BDU Trouser Shin tucked into combat boot
         xf.push()
         xf.translate(0f, -0.20f, 0.01f)
-        xf.drawPart(shader, vpMatrix, meshes.capsule, 0.19f, 0.40f, 0.21f, darkSteelR, darkSteelG, darkSteelB, 1f, 0f, 4, 0.72f, 0.35f)
-        xf.push(); xf.translate(0f, -0.02f, -0.055f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.22f, 0.34f, 0.17f, armorRgb[0], armorRgb[1], armorRgb[2], 1f, 0f, 4, 0.82f, 0.28f)
-        xf.pop()
+        xf.drawPart(
+            shader, vpMatrix, meshes.anatomicalLimb, 0.195f, 0.42f, 0.205f,
+            uniformR * 0.94f, uniformG * 0.94f, uniformB * 0.94f, 1f, 0f, 8, 0.02f, 0.86f,
+            textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.8f, uvScaleY = 2.0f, texBlend = 0.86f
+        )
         xf.pop()
 
-        // Heavy Armored Combat Boot (Ankle + Beveled Toe Cap + Sole)
+        // Sculpted Rounded Leather Tactical Combat Boot
         xf.push()
-        xf.translate(0f, -0.41f, -0.05f)
-        xf.rotateX(kneeBend * 0.55f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.22f, 0.13f, 0.34f, darkSteelR * 0.9f, darkSteelG * 0.9f, darkSteelB * 0.9f, 1f, 0f, 4, 0.75f, 0.34f)
-        xf.push(); xf.translate(0f, -0.01f, -0.11f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.21f, 0.10f, 0.14f, accentRgb[0] * 0.7f, accentRgb[1] * 0.7f, accentRgb[2] * 0.7f, 1f, 0f, 4, 0.85f, 0.26f)
-        xf.pop()
+        xf.translate(0f, -0.415f, -0.045f)
+        xf.rotateX(kneeBend * 0.52f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.combatBoot, 0.19f, 0.145f, 0.31f,
+            leatherR, leatherG, leatherB, 1f, 0f, 4, 0.12f, 0.58f,
+            textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.5f, uvScaleY = 1.5f, texBlend = 0.65f
+        )
         xf.pop()
 
         xf.pop() // end knee
         xf.pop() // end hip
     }
 
-    private fun drawArticulatedArm(
+    private fun drawHumanArm(
         vpMatrix: FloatArray,
         side: Float,
         shoulderPitch: Float,
         shoulderYaw: Float,
         elbowBend: Float,
-        armorRgb: FloatArray,
-        accentRgb: FloatArray,
-        ledRgb: FloatArray,
-        undersuitR: Float, undersuitG: Float, undersuitB: Float,
-        darkSteelR: Float, darkSteelG: Float, darkSteelB: Float,
+        uniformR: Float, uniformG: Float, uniformB: Float,
+        vestR: Float, vestG: Float, vestB: Float,
+        skinR: Float, skinG: Float, skinB: Float,
+        leatherR: Float, leatherG: Float, leatherB: Float,
         weaponCategory: WeaponCategory?,
         camoRgb: FloatArray,
         camoAccentRgb: FloatArray,
@@ -523,78 +734,96 @@ class SoldierCharacterRenderer(
         muzzleFlashTimer: Float
     ) {
         xf.push()
-        xf.translate(side * 0.37f, 0.18f, 0.01f)
+        xf.translate(side * 0.305f, 0.19f, 0.005f)
 
-        // Massive Domed Layered Gears Shoulder Pauldron (angled outward!)
+        // Smooth human deltoid shoulder in combat shirt (NO giant robot pauldrons!)
+        xf.drawPart(
+            shader, vpMatrix, meshes.smoothSphere, 0.185f, 0.185f, 0.185f,
+            uniformR * 1.04f, uniformG * 1.04f, uniformB * 1.04f, 1f, 0f, 8, 0.02f, 0.85f,
+            textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.6f, uvScaleY = 1.6f, texBlend = 0.85f
+        )
+        // Subtle curved Kevlar shoulder brassard pad strapped to upper arm
         xf.push()
-        xf.translate(side * 0.04f, 0.04f, 0f)
-        xf.rotateZ(side * -18f)
-        xf.drawPart(shader, vpMatrix, meshes.pauldron, 0.34f, 0.30f, 0.38f, armorRgb[0] * 1.04f, armorRgb[1] * 1.04f, armorRgb[2] * 1.04f, 1f, 0f, 4, 0.85f, 0.25f)
-        // Secondary lower layered pauldron trim flange
-        xf.push(); xf.translate(side * 0.06f, -0.09f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.24f, 0.08f, 0.34f, accentRgb[0], accentRgb[1], accentRgb[2], 1f, 0.06f, 4, 0.86f, 0.24f)
-        xf.pop()
-        // Glowing shoulder tactical LED strip
-        xf.push(); xf.translate(side * 0.145f, 0.01f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.03f, 0.04f, 0.18f, ledRgb[0], ledRgb[1], ledRgb[2], 1f, 1.0f, 6, 0.9f, 0.10f)
-        xf.pop()
+        xf.translate(side * 0.055f, -0.02f, 0f)
+        xf.rotateZ(side * -14f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.pauldron, 0.155f, 0.16f, 0.185f,
+            vestR * 0.92f, vestG * 0.92f, vestB * 0.92f, 1f, 0f, 4, 0.18f, 0.66f,
+            textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.4f, uvScaleY = 1.4f, texBlend = 0.85f
+        )
         xf.pop()
 
-        // Shoulder Ball + Articulated Upper Arm
         xf.rotateY(shoulderYaw)
         xf.rotateX(shoulderPitch)
 
+        // Upper Arm Bicep (Rolled-up BDU Sleeve)
         xf.push()
-        xf.translate(0f, -0.16f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.capsule, 0.18f, 0.32f, 0.19f, undersuitR, undersuitG, undersuitB, 1f, 0f, 0, 0.28f, 0.68f)
-        // Bicep guard plate
-        xf.push(); xf.translate(side * 0.045f, -0.02f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.13f, 0.20f, 0.18f, darkSteelR, darkSteelG, darkSteelB, 1f, 0f, 4, 0.80f, 0.30f)
+        xf.translate(0f, -0.155f, 0f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.anatomicalLimb, 0.175f, 0.31f, 0.18f,
+            uniformR, uniformG, uniformB, 1f, 0f, 8, 0.02f, 0.85f,
+            textures = textures, texSlot = TextureManager.TEX_FABRIC_CAMO,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.8f, uvScaleY = 1.8f, texBlend = 0.86f
+        )
+        // Rolled sleeve cuff fold
+        xf.push(); xf.translate(0f, -0.105f, 0f)
+        xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.145f, 0.042f, 0.145f, uniformR * 0.88f, uniformG * 0.88f, uniformB * 0.88f, 1f, 0f, 8, 0.02f, 0.88f, textures = textures)
         xf.pop()
         xf.pop()
 
-        // Elbow Joint & Heavy Armored Forearm Gauntlet
+        // Elbow Joint & Muscular Exposed Human Forearm (Dermal SSS!)
         xf.push()
-        xf.translate(0f, -0.32f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.15f, 0.15f, 0.15f, darkSteelR, darkSteelG, darkSteelB, 1f, 0f, 4, 0.78f, 0.32f)
+        xf.translate(0f, -0.305f, 0f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.smoothSphere, 0.125f, 0.125f, 0.125f,
+            skinR * 0.95f, skinG * 0.95f, skinB * 0.95f, 1f, 0f, 7, 0f, 0.48f,
+            textures = textures, texSlot = TextureManager.TEX_HUMAN_SKIN,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.2f, uvScaleY = 1.2f, texBlend = 0.65f
+        )
         xf.rotateX(elbowBend)
 
-        // Heavy beveled forearm gauntlet
+        // Muscular Human Forearm (real human skin, tapered to wrist!)
         xf.push()
-        xf.translate(0f, -0.15f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.19f, 0.30f, 0.20f, armorRgb[0], armorRgb[1], armorRgb[2], 1f, 0f, 4, 0.84f, 0.26f)
-        // Wrist tactical holo-LED bar on left forearm
+        xf.translate(0f, -0.145f, 0f)
+        xf.drawPart(
+            shader, vpMatrix, meshes.anatomicalLimb, 0.145f, 0.29f, 0.148f,
+            skinR, skinG, skinB, 1f, 0f, 7, 0f, 0.46f,
+            textures = textures, texSlot = TextureManager.TEX_HUMAN_SKIN,
+            texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.5f, uvScaleY = 1.8f, texBlend = 0.68f
+        )
+        // Rugged field watch on left wrist
         if (side < 0f) {
-            xf.push(); xf.translate(-0.095f, -0.02f, -0.02f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.03f, 0.13f, 0.08f, ledRgb[0], ledRgb[1], ledRgb[2], 1f, 1.0f, 6, 0.9f, 0.1f)
+            xf.push(); xf.translate(0f, -0.095f, 0f)
+            xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.108f, 0.036f, 0.108f, 0.12f, 0.13f, 0.12f, 1f, 0f, 4, 0.45f, 0.40f, textures = textures)
             xf.pop()
         }
         xf.pop()
 
-        // Armored Glove / Hand
+        // Leather Tactical Combat Glove & Hand
         xf.push()
-        xf.translate(0f, -0.32f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.13f, 0.13f, 0.15f, 0.14f, 0.15f, 0.17f, 1f, 0f, 4, 0.55f, 0.48f)
+        xf.translate(0f, -0.30f, 0f)
+        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.105f, 0.115f, 0.12f, leatherR, leatherG, leatherB, 1f, 0f, 4, 0.14f, 0.62f, textures = textures)
 
-        // Equipped Weapon OR Glowing Tactical Energy Blade on Right Hand
+        // Equipped Combat Knife (Melee/Execution) OR Realistic Military Firearm
         if (isMeleeActive) {
             xf.push()
             xf.translate(0f, -0.04f, -0.10f)
             xf.rotateX(-90f)
-            // Gauntlet emitter housing
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.14f, 0.20f, 0.14f, darkSteelR, darkSteelG, darkSteelB, 1f, 0.1f, 4, 0.88f, 0.22f)
-            // Blazing golden energy blade
-            val bladeLen = if (isExecution) 1.25f else 0.92f
-            xf.translate(0f, bladeLen * 0.52f, 0f)
-            xf.drawPart(shader, vpMatrix, meshes.hornSpike, 0.11f, bladeLen, 0.22f, 1.0f, 0.72f, 0.16f, 0.96f, 1.0f, 6, 0.95f, 0.08f)
+            // Knurled combat knife handle
+            xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.045f, 0.16f, 0.045f, 0.14f, 0.14f, 0.13f, 1f, 0f, 4, 0.25f, 0.68f, textures = textures)
+            // Steel Bowie tactical combat blade (brushed steel glint, not cartoon neon!)
+            val bladeLen = if (isExecution) 0.68f else 0.52f
+            xf.translate(0f, bladeLen * 0.56f, 0f)
+            xf.drawPart(shader, vpMatrix, meshes.hornSpike, 0.04f, bladeLen, 0.10f, 0.72f, 0.76f, 0.80f, 1f, 0.08f, 4, 0.92f, 0.18f, clearcoat = 0.5f, textures = textures)
             xf.pop()
         } else if (weaponCategory != null) {
             xf.push()
-            // Align weapon barrel forward along soldier's -Z aim axis
-            xf.rotateX(-(shoulderPitch + elbowBend) + 4f)
+            xf.rotateX(-(shoulderPitch + elbowBend) + 3f)
             xf.rotateY(-shoulderYaw)
             xf.translate(-0.04f, 0.02f, -0.22f)
-            drawDetailedWeapon(vpMatrix, weaponCategory, camoRgb, camoAccentRgb, muzzleFlashTimer)
+            drawAuthenticMilitaryWeapon(vpMatrix, weaponCategory, camoRgb, camoAccentRgb, muzzleFlashTimer)
             xf.pop()
         }
 
@@ -603,122 +832,111 @@ class SoldierCharacterRenderer(
         xf.pop() // end shoulder
     }
 
-    private fun drawDetailedWeapon(
+    private fun drawAuthenticMilitaryWeapon(
         vpMatrix: FloatArray,
         category: WeaponCategory,
         camo: FloatArray,
         accent: FloatArray,
         muzzleFlashTimer: Float
     ) {
-        val gunmetalR = camo[0] * 0.65f
-        val gunmetalG = camo[1] * 0.65f
-        val gunmetalB = camo[2] * 0.68f
+        val bodyR = (0.18f + camo[0] * 0.35f).coerceIn(0.14f, 0.48f)
+        val bodyG = (0.19f + camo[1] * 0.35f).coerceIn(0.15f, 0.48f)
+        val bodyB = (0.20f + camo[2] * 0.32f).coerceIn(0.15f, 0.46f)
+        val steelR = 0.16f; val steelG = 0.17f; val steelB = 0.19f
         var muzzleZ = -0.58f
 
         when (category) {
             WeaponCategory.PISTOL -> {
-                muzzleZ = -0.34f
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.075f, 0.11f, 0.38f, camo[0], camo[1], camo[2], 1f, 0f, 4, 0.86f, 0.25f)
-                xf.push(); xf.translate(0f, -0.09f, 0.08f); xf.rotateX(16f)
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.065f, 0.14f, 0.09f, 0.14f, 0.15f, 0.17f, 1f, 0f, 0, 0.3f, 0.7f)
-                xf.pop()
-                xf.push(); xf.translate(0f, -0.04f, -0.16f)
-                xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.035f, 0.035f, 0.035f, 0.98f, 0.22f, 0.16f, 1f, 1.0f, 6, 0.9f, 0.1f)
+                muzzleZ = -0.32f
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.055f, 0.09f, 0.34f, bodyR, bodyG, bodyB, 1f, 0f, 4, 0.78f, 0.32f, textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR, texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 1.5f, uvScaleY = 1.5f)
+                xf.push(); xf.translate(0f, -0.075f, 0.08f); xf.rotateX(16f)
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.048f, 0.13f, 0.075f, 0.12f, 0.12f, 0.13f, 1f, 0f, 8, 0.12f, 0.74f, textures = textures)
                 xf.pop()
             }
             WeaponCategory.ASSAULT_RIFLE -> {
-                // Lancer-inspired heavy military rifle with under-barrel bayonet rail & holo-sight!
                 muzzleZ = -0.68f
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.13f, 0.18f, 0.86f, camo[0], camo[1], camo[2], 1f, 0f, 4, 0.85f, 0.28f)
-                // Ventilated barrel shroud + muzzle brake
-                xf.push(); xf.translate(0f, 0.03f, -0.48f); xf.rotateX(90f)
-                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.065f, 0.34f, 0.065f, gunmetalR, gunmetalG, gunmetalB, 1f, 0f, 4, 0.9f, 0.22f)
+                // Upper & lower machined receiver + polymer buttstock
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.095f, 0.14f, 0.76f, bodyR, bodyG, bodyB, 1f, 0f, 4, 0.72f, 0.36f, textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR, texMode = ShaderProgram.TEX_MODE_MESH_UV, uvScaleX = 2f, uvScaleY = 1.2f)
+                // Rifled steel barrel + flash hider
+                xf.push(); xf.translate(0f, 0.025f, -0.46f); xf.rotateX(90f)
+                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.042f, 0.38f, 0.042f, steelR, steelG, steelB, 1f, 0f, 4, 0.88f, 0.26f, textures = textures)
                 xf.pop()
-                // Under-barrel serrated tactical bayonet rail
-                xf.push(); xf.translate(0f, -0.09f, -0.26f)
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.055f, 0.08f, 0.36f, accent[0], accent[1], accent[2], 1f, 0.12f, 4, 0.90f, 0.20f)
+                // Contoured tactical stock resting at shoulder
+                xf.push(); xf.translate(0f, -0.02f, 0.42f)
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.075f, 0.13f, 0.24f, 0.14f, 0.15f, 0.14f, 1f, 0f, 4, 0.18f, 0.65f, textures = textures)
                 xf.pop()
-                // Curved magazine
-                xf.push(); xf.translate(0f, -0.14f, -0.05f); xf.rotateX(-14f)
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.075f, 0.20f, 0.11f, gunmetalR, gunmetalG, gunmetalB, 1f, 0f, 4, 0.80f, 0.32f)
+                // Curved STANAG rifle magazine
+                xf.push(); xf.translate(0f, -0.13f, -0.04f); xf.rotateX(-14f)
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.058f, 0.20f, 0.095f, steelR, steelG, steelB, 1f, 0f, 4, 0.78f, 0.34f, textures = textures)
                 xf.pop()
-                // Top holographic reflex sight with glowing cyan optic
-                xf.push(); xf.translate(0f, 0.12f, 0.04f)
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.08f, 0.07f, 0.18f, gunmetalR, gunmetalG, gunmetalB, 1f, 0f, 4, 0.85f, 0.26f)
-                xf.translate(0f, 0.01f, -0.095f)
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.055f, 0.045f, 0.02f, 0.22f, 0.88f, 1.0f, 1f, 1.0f, 6, 0.95f, 0.08f)
+                // Top EOTech/ACOG tactical optic sight
+                xf.push(); xf.translate(0f, 0.095f, 0.02f)
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.062f, 0.062f, 0.17f, steelR, steelG, steelB, 1f, 0f, 4, 0.80f, 0.30f, textures = textures)
                 xf.pop()
             }
             WeaponCategory.SHOTGUN -> {
                 muzzleZ = -0.62f
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.14f, 0.17f, 0.74f, camo[0], camo[1], camo[2], 1f, 0f, 4, 0.84f, 0.28f)
-                // Twin heavy barrels
-                xf.push(); xf.translate(0f, 0.04f, -0.44f); xf.rotateX(90f)
-                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.085f, 0.36f, 0.085f, gunmetalR, gunmetalG, gunmetalB, 1f, 0f, 4, 0.9f, 0.22f)
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.105f, 0.135f, 0.68f, bodyR, bodyG, bodyB, 1f, 0f, 4, 0.74f, 0.36f, textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR, texMode = ShaderProgram.TEX_MODE_MESH_UV)
+                xf.push(); xf.translate(0f, 0.03f, -0.44f); xf.rotateX(90f)
+                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.062f, 0.38f, 0.062f, steelR, steelG, steelB, 1f, 0f, 4, 0.88f, 0.25f, textures = textures)
                 xf.pop()
-                // Heavy pump forend
-                xf.push(); xf.translate(0f, -0.06f, -0.26f)
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.16f, 0.10f, 0.28f, accent[0], accent[1], accent[2], 1f, 0.08f, 4, 0.78f, 0.32f)
+                // Ribbed tactical pump forend
+                xf.push(); xf.translate(0f, -0.04f, -0.24f)
+                xf.drawPart(shader, vpMatrix, meshes.capsule, 0.105f, 0.09f, 0.26f, 0.18f, 0.15f, 0.12f, 1f, 0f, 8, 0.12f, 0.72f, textures = textures)
                 xf.pop()
             }
             WeaponCategory.SNIPER -> {
                 muzzleZ = -0.94f
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.11f, 0.15f, 0.84f, camo[0], camo[1], camo[2], 1f, 0f, 4, 0.86f, 0.26f)
-                // Long precision fluted barrel + muzzle brake
-                xf.push(); xf.translate(0f, 0.03f, -0.64f); xf.rotateX(90f)
-                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.055f, 0.58f, 0.055f, gunmetalR, gunmetalG, gunmetalB, 1f, 0f, 4, 0.92f, 0.20f)
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.088f, 0.125f, 0.82f, bodyR, bodyG, bodyB, 1f, 0f, 4, 0.76f, 0.34f, textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR, texMode = ShaderProgram.TEX_MODE_MESH_UV)
+                xf.push(); xf.translate(0f, 0.025f, -0.62f); xf.rotateX(90f)
+                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.042f, 0.62f, 0.042f, steelR, steelG, steelB, 1f, 0f, 4, 0.90f, 0.22f, textures = textures)
                 xf.pop()
-                // Large telescopic optical scope + glowing cyan objective lens
-                xf.push(); xf.translate(0f, 0.14f, -0.06f); xf.rotateX(90f)
-                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.095f, 0.42f, 0.095f, accent[0], accent[1], accent[2], 1f, 0.1f, 4, 0.88f, 0.22f)
+                // Telescopic precision sniper scope with subtle optical glass sheen
+                xf.push(); xf.translate(0f, 0.115f, -0.05f); xf.rotateX(90f)
+                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.072f, 0.42f, 0.072f, 0.14f, 0.15f, 0.16f, 1f, 0f, 4, 0.84f, 0.26f, textures = textures)
                 xf.pop()
-                xf.push(); xf.translate(0f, 0.14f, -0.28f)
-                xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.075f, 0.075f, 0.04f, 0.22f, 0.92f, 1.0f, 1f, 1.0f, 6, 0.95f, 0.08f)
+                xf.push(); xf.translate(0f, 0.115f, -0.265f)
+                xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.058f, 0.058f, 0.025f, 0.16f, 0.42f, 0.56f, 1f, 0.18f, 4, 0.5f, 0.08f, clearcoat = 1.0f, textures = textures)
                 xf.pop()
             }
             WeaponCategory.HEAVY_MG -> {
-                muzzleZ = -0.82f
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.22f, 0.24f, 0.80f, camo[0], camo[1], camo[2], 1f, 0f, 4, 0.85f, 0.28f)
-                // Rotary heavy barrel assembly
-                xf.push(); xf.translate(0f, -0.02f, -0.56f); xf.rotateX(90f)
-                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.17f, 0.50f, 0.17f, gunmetalR, gunmetalG, gunmetalB, 1f, 0f, 4, 0.92f, 0.20f)
+                muzzleZ = -0.80f
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.16f, 0.18f, 0.76f, bodyR, bodyG, bodyB, 1f, 0f, 4, 0.78f, 0.34f, textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR, texMode = ShaderProgram.TEX_MODE_MESH_UV)
+                xf.push(); xf.translate(0f, -0.01f, -0.52f); xf.rotateX(90f)
+                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.11f, 0.48f, 0.11f, steelR, steelG, steelB, 1f, 0f, 4, 0.90f, 0.24f, textures = textures)
                 xf.pop()
-                // Side drum magazine with glowing ammo strip
-                xf.push(); xf.translate(0.14f, -0.10f, -0.05f)
-                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.20f, 0.22f, 0.20f, accent[0], accent[1], accent[2], 1f, 0.08f, 4, 0.84f, 0.28f)
+                xf.push(); xf.translate(0.11f, -0.09f, -0.04f)
+                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.17f, 0.18f, 0.17f, 0.24f, 0.26f, 0.20f, 1f, 0f, 4, 0.65f, 0.42f, textures = textures)
                 xf.pop()
             }
             WeaponCategory.EXPLOSIVE -> {
-                muzzleZ = -0.72f
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.16f, 0.18f, 0.78f, camo[0], camo[1], camo[2], 1f, 0f, 4, 0.84f, 0.28f)
-                // Revolving 6-shot grenade cylinder drum
-                xf.push(); xf.translate(0f, -0.04f, -0.08f); xf.rotateX(90f)
-                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.27f, 0.26f, 0.27f, accent[0], accent[1], accent[2], 1f, 0.12f, 4, 0.86f, 0.26f)
+                muzzleZ = -0.70f
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.13f, 0.15f, 0.74f, bodyR, bodyG, bodyB, 1f, 0f, 4, 0.76f, 0.36f, textures = textures)
+                xf.push(); xf.translate(0f, -0.03f, -0.08f); xf.rotateX(90f)
+                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.22f, 0.22f, 0.22f, 0.22f, 0.24f, 0.20f, 1f, 0f, 4, 0.80f, 0.32f, textures = textures)
                 xf.pop()
-                // Wide launcher bore tube
-                xf.push(); xf.translate(0f, 0.04f, -0.48f); xf.rotateX(90f)
-                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.13f, 0.42f, 0.13f, gunmetalR, gunmetalG, gunmetalB, 1f, 0f, 4, 0.88f, 0.24f)
+                xf.push(); xf.translate(0f, 0.03f, -0.45f); xf.rotateX(90f)
+                xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.105f, 0.42f, 0.105f, steelR, steelG, steelB, 1f, 0f, 4, 0.86f, 0.28f, textures = textures)
                 xf.pop()
             }
             WeaponCategory.EXPERIMENTAL -> {
-                muzzleZ = -0.76f
-                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.17f, 0.20f, 0.84f, camo[0], camo[1], camo[2], 1f, 0.06f, 4, 0.88f, 0.22f)
-                // Split plasma accelerator rails + glowing plasma core coil!
+                muzzleZ = -0.74f
+                xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.13f, 0.16f, 0.80f, bodyR, bodyG, bodyB, 1f, 0f, 4, 0.82f, 0.28f, textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR, texMode = ShaderProgram.TEX_MODE_MESH_UV)
                 for (side in listOf(-1f, 1f)) {
-                    xf.push(); xf.translate(side * 0.075f, 0.02f, -0.48f)
-                    xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.045f, 0.10f, 0.48f, gunmetalR, gunmetalG, gunmetalB, 1f, 0f, 4, 0.92f, 0.18f)
+                    xf.push(); xf.translate(side * 0.06f, 0.02f, -0.45f)
+                    xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.038f, 0.085f, 0.46f, steelR, steelG, steelB, 1f, 0f, 4, 0.90f, 0.20f, textures = textures)
                     xf.pop()
                 }
                 xf.push(); xf.translate(0f, 0.02f, -0.34f)
-                xf.drawPart(shader, vpMatrix, meshes.capsule, 0.08f, 0.08f, 0.56f, 0.18f, 0.95f, 1.0f, 1f, 1.0f, 6, 0.95f, 0.08f)
+                xf.drawPart(shader, vpMatrix, meshes.capsule, 0.055f, 0.055f, 0.44f, accent[0], accent[1], accent[2], 1f, 0.72f, 6, 0.85f, 0.12f, textures = textures)
                 xf.pop()
             }
         }
 
         if (muzzleFlashTimer > 0f) {
             xf.push()
-            xf.translate(0f, 0.03f, muzzleZ - 0.12f)
-            xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.34f, 0.34f, 0.44f, 1.0f, 0.84f, 0.34f, 0.92f, 1.0f, 6, 0.5f, 0.1f)
+            xf.translate(0f, 0.025f, muzzleZ - 0.12f)
+            xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.30f, 0.30f, 0.42f, 1.0f, 0.82f, 0.32f, 0.90f, 1.0f, 6, 0.2f, 0.1f, textures = textures)
             xf.pop()
         }
     }
@@ -726,52 +944,50 @@ class SoldierCharacterRenderer(
     fun drawDetailedTurret(vpMatrix: FloatArray, t: TurretEntity, drawShadow: Boolean) {
         if (drawShadow) {
             xf.resetIdentity()
-            xf.translate(t.x, 0.025f, t.z)
-            xf.drawPart(shader, vpMatrix, meshes.cylinder, 1.35f, 0.02f, 1.35f, 0.02f, 0.03f, 0.04f, 0.52f, 0f, 0, 0f, 0.9f)
+            xf.translate(t.x, 0.022f, t.z)
+            xf.drawPart(shader, vpMatrix, meshes.cylinder, 1.25f, 0.015f, 1.25f, 0.02f, 0.02f, 0.03f, 0.50f, 0f, 0, 0f, 0.92f, textures = textures)
         }
         xf.resetIdentity()
         xf.translate(t.x, 0f, t.z)
 
-        // 3 Splayed Armored Tripod Legs
+        // Heavy military steel tripod legs
         for (i in 0 until 3) {
             xf.push()
             xf.rotateY(i * 120f)
-            xf.translate(0f, 0.36f, -0.26f)
-            xf.rotateX(34f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.14f, 0.86f, 0.14f, 0.24f, 0.27f, 0.31f, 1f, 0f, 4, 0.82f, 0.30f)
+            xf.translate(0f, 0.36f, -0.25f)
+            xf.rotateX(32f)
+            xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.09f, 0.86f, 0.09f, 0.22f, 0.24f, 0.22f, 1f, 0f, 4, 0.80f, 0.35f, textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR, texMode = ShaderProgram.TEX_MODE_MESH_UV)
             xf.pop()
         }
-        // Central Armored Pedestal Collar
+        // Central azimuth pedestal
         xf.push(); xf.translate(0f, 0.72f, 0f)
-        xf.drawPart(shader, vpMatrix, meshes.octagonalPlate, 0.54f, 0.32f, 0.54f, 0.20f, 0.23f, 0.28f, 1f, 0f, 4, 0.85f, 0.28f)
+        xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.38f, 0.30f, 0.38f, 0.20f, 0.22f, 0.20f, 1f, 0f, 4, 0.82f, 0.32f, textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR, texMode = ShaderProgram.TEX_MODE_MESH_UV)
         xf.pop()
 
-        // Rotating Turret Gun Head
+        // Rotating olive-drab military M240 remote sentry weapon station
         xf.push()
-        xf.translate(0f, 1.12f, 0f)
+        xf.translate(0f, 1.08f, 0f)
         xf.rotateY(-t.yawDeg)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.64f, 0.42f, 0.74f, 0.88f, 0.58f, 0.16f, 1f, 0.08f, 4, 0.85f, 0.26f)
-        // Side ammo drum
-        xf.push(); xf.translate(0.38f, -0.02f, 0.04f)
-        xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.22f, 0.32f, 0.28f, 0.22f, 0.25f, 0.30f, 1f, 0f, 4, 0.82f, 0.30f)
+        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.56f, 0.36f, 0.68f, 0.36f, 0.38f, 0.30f, 1f, 0f, 4, 0.65f, 0.40f, textures = textures, texSlot = TextureManager.TEX_TACTICAL_GEAR, texMode = ShaderProgram.TEX_MODE_MESH_UV)
+        xf.push(); xf.translate(0.34f, -0.02f, 0.04f)
+        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.20f, 0.28f, 0.26f, 0.28f, 0.30f, 0.22f, 1f, 0f, 4, 0.65f, 0.42f, textures = textures)
         xf.pop()
-        // Twin heavy rotary barrels
-        for (side in listOf(-0.12f, 0.12f)) {
+        for (side in listOf(-0.10f, 0.10f)) {
             xf.push()
-            xf.translate(side, -0.02f, -0.64f)
+            xf.translate(side, -0.01f, -0.60f)
             xf.rotateX(90f)
-            xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.095f, 0.78f, 0.095f, 0.16f, 0.18f, 0.22f, 1f, 0f, 4, 0.92f, 0.20f)
+            xf.drawPart(shader, vpMatrix, meshes.cylinder, 0.075f, 0.74f, 0.075f, 0.14f, 0.15f, 0.17f, 1f, 0f, 4, 0.90f, 0.24f, textures = textures)
             xf.pop()
         }
-        // Targeting sensor visor + green status beacon
-        xf.push(); xf.translate(0f, 0.26f, -0.14f)
-        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.24f, 0.14f, 0.22f, 0.18f, 0.21f, 0.25f, 1f, 0f, 4, 0.85f, 0.26f)
-        xf.translate(0f, 0f, -0.12f)
-        xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.11f, 0.11f, 0.06f, 0.20f, 0.96f, 0.52f, 1f, 1.0f, 6, 0.95f, 0.08f)
+        // Thermal optical targeting pod
+        xf.push(); xf.translate(0f, 0.24f, -0.14f)
+        xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.20f, 0.13f, 0.20f, 0.18f, 0.20f, 0.18f, 1f, 0f, 4, 0.75f, 0.34f, textures = textures)
+        xf.translate(0f, 0f, -0.105f)
+        xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.08f, 0.08f, 0.04f, 0.18f, 0.88f, 0.46f, 1f, 0.85f, 6, 0.90f, 0.10f, textures = textures)
         xf.pop()
         if (t.muzzleFlashTimer > 0f) {
-            xf.push(); xf.translate(0f, -0.02f, -1.12f)
-            xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.34f, 0.34f, 0.38f, 1.0f, 0.80f, 0.26f, 0.92f, 1.0f, 6, 0.5f, 0.1f)
+            xf.push(); xf.translate(0f, -0.01f, -1.04f)
+            xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.30f, 0.30f, 0.36f, 1.0f, 0.80f, 0.26f, 0.90f, 1.0f, 6, 0.2f, 0.1f, textures = textures)
             xf.pop()
         }
         xf.pop()

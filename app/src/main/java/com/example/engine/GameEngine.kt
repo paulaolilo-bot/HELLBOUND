@@ -14,6 +14,7 @@ import com.example.data.WeaponCategory
 import com.example.data.WeatherType
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -266,8 +267,14 @@ class GameEngine(
         player.meleeTimer = 0f
         player.executionTimer = 0f
         player.coverDashTimer = 0f
+        player.slideTimer = 0f
+        player.velX = 0f
+        player.velZ = 0f
+        player.speedRatio = 0f
+        player.turnBankDeg = 0f
         player.hordeDamageBuffTimer = 0f
         player.animState = PlayerAnimState.IDLE
+        camInitialized = false
 
         // Spawn AI Squadmate Cabo Marcus Reyes right beside Sgt. Varga
         ally.x = (cp.spawnX - 2.2f).coerceIn(-level.arenaHalfX + 2f, level.arenaHalfX - 2f)
@@ -514,12 +521,23 @@ class GameEngine(
         player.yawDeg = (player.yawDeg + lookYaw * sens) % 360f
         player.pitchDeg = Math3D.clamp(player.pitchDeg + lookPitch * sens, -38f, 32f)
 
+        if (input.swapShoulderPressed) {
+            input.swapShoulderPressed = false
+            player.cameraShoulderSign = -player.cameraShoulderSign
+        }
+
         player.recoilPitchOffset = Math3D.lerp(player.recoilPitchOffset, 0f, dt * 11f)
         player.aiming = input.aiming && !player.downed && player.rollTimer <= 0f && player.vaultTimer <= 0f && player.coverDashTimer <= 0f
+
+        // Soft tactical ADS aim-assist / target magnetism for fluid mobile gunplay
+        if ((player.aiming || input.firing) && !player.downed && !player.dead && abs(lookYaw) < 8f) {
+            applyTacticalAimAssist(dt)
+        }
 
         // If player is Downed (DBNO), allow slow tactical crawl toward cover/ally
         if (player.downed) {
             player.animState = PlayerAnimState.DOWNED
+            player.velX = 0f; player.velZ = 0f; player.speedRatio = 0f; player.turnBankDeg = 0f
             val yawRad = Math.toRadians(player.yawDeg.toDouble())
             val wishX = cos(yawRad).toFloat() * input.moveX + sin(yawRad).toFloat() * input.moveY
             val wishZ = sin(yawRad).toFloat() * input.moveX - cos(yawRad).toFloat() * input.moveY
@@ -545,6 +563,7 @@ class GameEngine(
             player.y = sin(progress * PI).toFloat() * 1.18f
             player.animState = PlayerAnimState.VAULT
             player.animTime += dt * 11f
+            player.speedRatio = 0.8f
             if (player.vaultTimer <= 0f) {
                 player.y = 0f
                 player.animState = PlayerAnimState.IDLE
@@ -556,6 +575,7 @@ class GameEngine(
         if (player.executionTimer > 0f) {
             player.animState = PlayerAnimState.EXECUTION
             player.animTime += dt * 14f
+            player.velX = 0f; player.velZ = 0f; player.speedRatio = 0f
             return
         }
 
@@ -566,7 +586,31 @@ class GameEngine(
 
         if (input.crouchPressed) {
             input.crouchPressed = false
-            if (!player.inCover) player.crouching = !player.crouching else exitCover()
+            if (!player.inCover) {
+                val activeSprintIntent = input.sprinting || input.moveY > 0.85f
+                // Sprint + Crouch triggers Tactical Power Slide!
+                if (activeSprintIntent && player.sprinting && player.speedRatio > 0.58f && player.stamina >= 16f && player.slideTimer <= 0f) {
+                    player.stamina = (player.stamina - 16f).coerceAtLeast(0f)
+                    player.slideTimer = 0.54f
+                    player.sprinting = false
+                    player.crouching = true
+                    val vLen = sqrt(player.velX * player.velX + player.velZ * player.velZ)
+                    if (vLen > 0.25f) {
+                        player.slideDirX = player.velX / vLen
+                        player.slideDirZ = player.velZ / vLen
+                    } else {
+                        val yawRad = Math.toRadians(player.yawDeg.toDouble())
+                        player.slideDirX = sin(yawRad).toFloat()
+                        player.slideDirZ = -cos(yawRad).toFloat()
+                    }
+                    onAudioCue(AudioCue.COVER_SNAP)
+                    spawnImpactParticles(Vec3(player.x, 0.14f, player.z), floatArrayOf(0.56f, 0.54f, 0.50f), 7)
+                } else {
+                    player.crouching = !player.crouching
+                }
+            } else {
+                exitCover()
+            }
         }
 
         if (input.coverPressed) {
@@ -580,6 +624,31 @@ class GameEngine(
             player.z = Math3D.lerp(player.z, player.coverDashTargetZ, dt * 13f)
             player.animState = PlayerAnimState.SPRINT
             player.animTime += dt * 10f
+            player.speedRatio = 1.0f
+            return
+        }
+
+        // Tactical Power Slide physics (allows hip-fire / ADS while sliding!)
+        if (player.slideTimer > 0f) {
+            player.slideTimer = (player.slideTimer - dt).coerceAtLeast(0f)
+            val progress = 1f - (player.slideTimer / 0.54f).coerceIn(0f, 1f)
+            val slideSpeed = Math3D.lerp(10.6f, 3.0f, progress * progress)
+            val stepX = player.slideDirX * slideSpeed * dt
+            val stepZ = player.slideDirZ * slideSpeed * dt
+            val (rx, rz) = Math3D.resolveCircleCollisions(player.x + stepX, player.z + stepZ, 0.48f, level.blocks)
+            player.x = Math3D.clamp(rx, -level.arenaHalfX + 1.2f, level.arenaHalfX - 1.2f)
+            player.z = Math3D.clamp(rz, -level.arenaHalfZ + 1.2f, level.arenaHalfZ - 1.2f)
+            player.velX = player.slideDirX * slideSpeed
+            player.velZ = player.slideDirZ * slideSpeed
+            player.speedRatio = (slideSpeed / 7.8f).coerceIn(0f, 1.25f)
+            val targetFace = if (player.aiming || input.firing) player.yawDeg else Math3D.yawDegFromDir(player.slideDirX, player.slideDirZ)
+            player.facingYawDeg = Math3D.lerpAngleDeg(player.facingYawDeg, targetFace, dt * 14f)
+            player.turnBankDeg = Math3D.lerp(player.turnBankDeg, 0f, dt * 10f)
+            player.animState = PlayerAnimState.SLIDE
+            player.animTime += dt * 8f
+            if (Random.nextFloat() < 0.45f) {
+                spawnImpactParticles(Vec3(player.x, 0.12f, player.z), floatArrayOf(0.50f, 0.48f, 0.45f), 2)
+            }
             return
         }
 
@@ -591,7 +660,11 @@ class GameEngine(
                 player.z + player.rollDirZ * rollSpeed * dt,
                 0.48f, level.blocks
             )
-            player.x = rx; player.z = rz
+            player.x = Math3D.clamp(rx, -level.arenaHalfX + 1.2f, level.arenaHalfX - 1.2f)
+            player.z = Math3D.clamp(rz, -level.arenaHalfZ + 1.2f, level.arenaHalfZ - 1.2f)
+            player.velX = player.rollDirX * rollSpeed
+            player.velZ = player.rollDirZ * rollSpeed
+            player.speedRatio = 1.0f
             player.animState = PlayerAnimState.ROLL
             player.animTime += dt * 12f
             return
@@ -618,7 +691,10 @@ class GameEngine(
                     exitCover()
                 } else {
                     val slideInput = wishX * player.coverTangentX + wishZ * player.coverTangentZ
-                    val slideSpeed = 3.6f
+                    val slideSpeed = 3.9f
+                    player.velX = 0f; player.velZ = 0f
+                    player.speedRatio = abs(slideInput).coerceIn(0f, 1f) * 0.5f
+                    player.turnBankDeg = Math3D.lerp(player.turnBankDeg, 0f, dt * 10f)
                     if (abs(slideInput) > 0.1f && !player.peekingFromCover) {
                         val nextX = player.x + player.coverTangentX * slideInput * slideSpeed * dt
                         val nextZ = player.z + player.coverTangentZ * slideInput * slideSpeed * dt
@@ -627,7 +703,7 @@ class GameEngine(
                         } else {
                             player.z = Math3D.clamp(nextZ, player.coverMinSlide, player.coverMaxSlide)
                         }
-                        player.animTime += dt * 6f
+                        player.animTime += dt * 6.5f
                     }
                     player.peekingFromCover = player.aiming || input.firing
                     player.facingYawDeg = if (player.peekingFromCover) {
@@ -649,47 +725,125 @@ class GameEngine(
             }
         }
 
-        val wantsSprint = (input.sprinting || moveY > 0.92f) && !player.aiming && !player.crouching && moveMag > 0.5f && player.stamina > 6f
+        val wantsSprint = (input.sprinting || moveY > 0.90f) && !player.aiming && !player.crouching && moveMag > 0.5f && player.stamina > 6f
         player.sprinting = wantsSprint
-        player.stamina = if (wantsSprint) (player.stamina - 24f * dt).coerceAtLeast(0f) else (player.stamina + 20f * dt).coerceAtMost(100f)
+        player.stamina = if (wantsSprint) (player.stamina - 22f * dt).coerceAtLeast(0f) else (player.stamina + 22f * dt).coerceAtMost(100f)
 
-        val speed = when {
-            player.aiming -> 2.75f
-            player.crouching -> 3.0f
-            player.sprinting -> 7.6f
-            moveMag < 0.55f -> 3.2f
-            else -> 5.3f
+        val targetSpeed = when {
+            player.aiming -> 2.85f
+            player.crouching -> 3.15f
+            player.sprinting -> 7.8f
+            moveMag < 0.55f -> 3.35f
+            else -> 5.55f
         }
 
-        if (moveMag > 0.06f) {
-            val len = sqrt(wishX * wishX + wishZ * wishZ).coerceAtLeast(0.001f)
-            val dx = (wishX / len) * speed * moveMag * dt
-            val dz = (wishZ / len) * speed * moveMag * dt
-            val (rx, rz) = Math3D.resolveCircleCollisions(player.x + dx, player.z + dz, 0.48f, level.blocks)
+        val wishLen = sqrt(wishX * wishX + wishZ * wishZ)
+        val desiredVx = if (moveMag > 0.06f && wishLen > 0.001f) (wishX / wishLen) * targetSpeed * moveMag else 0f
+        val desiredVz = if (moveMag > 0.06f && wishLen > 0.001f) (wishZ / wishLen) * targetSpeed * moveMag else 0f
+
+        // Fluid grounded inertia: crisp acceleration, natural deceleration without robotic instant-stop
+        val accelRate = if (moveMag > 0.06f) 15.5f else 13.5f
+        val velBlend = (dt * accelRate).coerceIn(0f, 1f)
+        player.velX = Math3D.lerp(player.velX, desiredVx, velBlend)
+        player.velZ = Math3D.lerp(player.velZ, desiredVz, velBlend)
+
+        val curSpeed = sqrt(player.velX * player.velX + player.velZ * player.velZ)
+        player.speedRatio = (curSpeed / 7.8f).coerceIn(0f, 1.15f)
+
+        if (curSpeed > 0.08f) {
+            val (rx, rz) = Math3D.resolveCircleCollisions(
+                player.x + player.velX * dt,
+                player.z + player.velZ * dt,
+                0.48f, level.blocks
+            )
             player.x = Math3D.clamp(rx, -level.arenaHalfX + 1.2f, level.arenaHalfX - 1.2f)
             player.z = Math3D.clamp(rz, -level.arenaHalfZ + 1.2f, level.arenaHalfZ - 1.2f)
 
-            val targetFace = if (player.aiming || input.firing) player.yawDeg else Math3D.yawDegFromDir(wishX, wishZ)
-            player.facingYawDeg = Math3D.lerpAngleDeg(player.facingYawDeg, targetFace, dt * 13f)
-            player.animTime += dt * (speed * 1.45f)
+            val targetFace = if (player.aiming || input.firing) player.yawDeg else Math3D.yawDegFromDir(player.velX, player.velZ)
+            player.facingYawDeg = Math3D.lerpAngleDeg(player.facingYawDeg, targetFace, dt * 13.5f)
+            player.animTime += dt * (curSpeed * 1.48f)
+
+            // Dynamic torso banking into strafes & turns
+            val faceRad = Math.toRadians(player.facingYawDeg.toDouble())
+            val fRightX = cos(faceRad).toFloat(); val fRightZ = sin(faceRad).toFloat()
+            val lateralVel = player.velX * fRightX + player.velZ * fRightZ
+            val desiredBank = Math3D.clamp(lateralVel * 1.9f + lookYaw * 0.42f, -13f, 13f)
+            player.turnBankDeg = Math3D.lerp(player.turnBankDeg, desiredBank, dt * 10f)
 
             footstepTimer -= dt
             if (footstepTimer <= 0f) {
-                footstepTimer = if (player.sprinting) 0.28f else 0.44f
+                footstepTimer = if (player.sprinting) 0.27f else 0.43f
                 onAudioCue(AudioCue.FOOTSTEP)
             }
-        } else if (player.aiming || input.firing) {
-            player.facingYawDeg = Math3D.lerpAngleDeg(player.facingYawDeg, player.yawDeg, dt * 16f)
+        } else {
+            player.velX = 0f; player.velZ = 0f; player.speedRatio = 0f
+            player.turnBankDeg = Math3D.lerp(player.turnBankDeg, 0f, dt * 12f)
+            if (player.aiming || input.firing) {
+                player.facingYawDeg = Math3D.lerpAngleDeg(player.facingYawDeg, player.yawDeg, dt * 16f)
+            }
         }
 
         player.animState = when {
             player.meleeTimer > 0f -> PlayerAnimState.MELEE
             player.reloadTimer > 0f -> PlayerAnimState.RELOAD
             player.crouching -> PlayerAnimState.CROUCH
-            moveMag <= 0.08f -> PlayerAnimState.IDLE
+            curSpeed <= 0.25f -> PlayerAnimState.IDLE
             player.sprinting -> PlayerAnimState.SPRINT
-            moveMag < 0.55f || player.aiming -> PlayerAnimState.WALK
+            curSpeed < 3.6f || player.aiming -> PlayerAnimState.WALK
             else -> PlayerAnimState.RUN
+        }
+    }
+
+    private fun applyTacticalAimAssist(dt: Float) {
+        var bestYawDiff = 7.0f
+        var bestPitchDiff = 6.0f
+        var bestScore = Float.MAX_VALUE
+        var found = false
+
+        for (e in enemies) {
+            if (!e.alive) continue
+            val targetH = when (e.archetype) {
+                EnemyClass.SKITTERER -> 0.58f
+                EnemyClass.JUGGERNAUT -> 1.55f
+                EnemyClass.COLOSSUS_BOSS -> 2.35f
+                EnemyClass.LEVIATHAN_BOSS -> 2.15f
+                else -> 1.22f
+            }
+            val tx = e.x - camEye.x
+            val ty = targetH - camEye.y
+            val tz = e.z - camEye.z
+            val horiz = sqrt(tx * tx + tz * tz).coerceAtLeast(0.01f)
+            val dist = sqrt(tx * tx + ty * ty + tz * tz)
+            if (dist < 1.2f || dist > 48f) continue
+
+            val targetYaw = Math3D.yawDegFromDir(tx, tz)
+            val targetPitch = Math.toDegrees(atan2(ty.toDouble(), horiz.toDouble())).toFloat()
+
+            var dYaw = (targetYaw - player.yawDeg) % 360f
+            if (dYaw > 180f) dYaw -= 360f
+            if (dYaw < -180f) dYaw += 360f
+            val dPitch = targetPitch - player.pitchDeg
+
+            if (abs(dYaw) < 6.8f && abs(dPitch) < 5.6f) {
+                val coneScore = abs(dYaw) + abs(dPitch) * 1.15f
+                if (coneScore < bestScore) {
+                    val dir = Vec3(tx / dist, ty / dist, tz / dist)
+                    val blocked = Math3D.raycastWorld(camEye, dir, (dist - 0.55f).coerceAtLeast(0.2f), level.blocks, ignoreLowCover = false)
+                    if (blocked == null) {
+                        bestScore = coneScore
+                        bestYawDiff = dYaw
+                        bestPitchDiff = dPitch
+                        found = true
+                    }
+                }
+            }
+        }
+
+        if (found) {
+            val strength = if (player.aiming) 4.2f else 2.0f
+            val step = (dt * strength).coerceIn(0f, 0.25f)
+            player.yawDeg = (player.yawDeg + bestYawDiff * step) % 360f
+            player.pitchDeg = Math3D.clamp(player.pitchDeg + bestPitchDiff * step, -38f, 32f)
         }
     }
 
@@ -1889,6 +2043,9 @@ class GameEngine(
         val fromZ = sourceZ - player.z
         val len = sqrt(fromX * fromX + fromZ * fromZ).coerceAtLeast(0.01f)
         var damage = rawDamage
+        if (player.slideTimer > 0.08f) {
+            damage *= 0.65f
+        }
         if (player.inCover && !player.peekingFromCover) {
             val dot = (fromX / len) * player.coverNormalX + (fromZ / len) * player.coverNormalZ
             if (dot < -0.25f) {
@@ -2074,16 +2231,19 @@ class GameEngine(
         }
     }
 
+    private var camInitialized = false
+
     private fun updateCamera(dt: Float) {
         val isSniperAds = player.aiming && activeWeapon.spec.category == WeaponCategory.SNIPER
         val targetFov = when {
             isSniperAds -> 22f
             player.executionTimer > 0f -> 46f
             player.aiming -> activeWeapon.spec.adsZoomFov
+            player.slideTimer > 0f -> 71f
             player.sprinting -> 68f
             else -> 60f
         }
-        camFovDeg = Math3D.lerp(camFovDeg, targetFov, dt * 11f)
+        camFovDeg = Math3D.lerp(camFovDeg, targetFov, (dt * 11f).coerceIn(0f, 1f))
 
         val yawRad = Math.toRadians(player.yawDeg.toDouble())
         val sway = if (isSniperAds) sin(elapsedSec * 1.9f).toFloat() * 0.35f else 0f
@@ -2095,26 +2255,39 @@ class GameEngine(
         ).normalized()
         val right = Vec3(cos(yawRad).toFloat(), 0f, sin(yawRad).toFloat())
 
-        val pivotY = player.y + when {
+        val walkBobY = if (!player.aiming && !player.inCover && !player.downed && player.slideTimer <= 0f && player.rollTimer <= 0f && player.vaultTimer <= 0f) {
+            sin(player.animTime * 2f).toFloat() * 0.038f * player.speedRatio
+        } else 0f
+
+        val pivotY = player.y + walkBobY + when {
             player.downed -> 0.72f
-            player.rollTimer > 0f -> 1.05f
+            player.slideTimer > 0f -> 0.88f
+            player.rollTimer > 0f -> 1.02f
             player.inCover && !player.peekingFromCover -> 1.15f
-            player.crouching -> 1.25f
+            player.crouching -> 1.24f
             else -> 1.62f
         }
-        val shoulderRight = when {
+        val shoulderMag = when {
             isSniperAds -> 0.15f
             player.aiming -> 0.72f
             else -> 0.85f
         }
+        val desiredShoulder = player.cameraShoulderSign * shoulderMag
+        player.smoothedShoulderOffset = if (!camInitialized) {
+            desiredShoulder
+        } else {
+            Math3D.lerp(player.smoothedShoulderOffset, desiredShoulder, (dt * 11f).coerceIn(0f, 1f))
+        }
+
         val camDist = when {
             isSniperAds -> 0.65f
             player.executionTimer > 0f -> 2.15f
             player.aiming -> 2.25f
+            player.slideTimer > 0f -> 3.85f
             else -> 4.15f
         }
 
-        val pivot = Vec3(player.x, pivotY, player.z) + right * shoulderRight
+        val pivot = Vec3(player.x, pivotY, player.z) + right * player.smoothedShoulderOffset
         val desiredEye = pivot - fwd * camDist + Vec3(0f, 0.22f, 0f)
 
         val toEye = desiredEye - pivot
@@ -2123,6 +2296,16 @@ class GameEngine(
         var resolvedEye = if (wallHit != null) {
             pivot + (toEye * (1f / toEyeLen)) * (wallHit.first - 0.28f).coerceAtLeast(0.6f)
         } else desiredEye
+
+        if (camInitialized && wallHit == null) {
+            val smoothFactor = (dt * 17f).coerceIn(0f, 1f)
+            resolvedEye = Vec3(
+                Math3D.lerp(camEye.x, resolvedEye.x, smoothFactor),
+                Math3D.lerp(camEye.y, resolvedEye.y, smoothFactor),
+                Math3D.lerp(camEye.z, resolvedEye.z, smoothFactor)
+            )
+        }
+        camInitialized = true
 
         if (camShakeTimer > 0f) {
             val amp = camShakeIntensity * (camShakeTimer / 0.35f).coerceIn(0f, 1f)
@@ -2284,6 +2467,8 @@ class GameEngine(
             canExecuteEnemy = findExecutableEnemy() != null,
             isCrouching = player.crouching,
             isSprinting = player.sprinting,
+            isSliding = player.slideTimer > 0f,
+            isRightShoulder = player.cameraShoulderSign >= 0f,
             canSnapCover = !player.inCover && nearbyCoverCandidate != null,
             canSwitchCover = player.inCover && switchCoverCandidate != null,
             isHoldingGrenade = input.grenadeHolding && player.grenades > 0,
