@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">Last Frontier</string>
+    <string name="game_full_title">OPERATION: LAST FRONTIER</string>
+    <string name="game_subtitle">UNIDADE ESPECIAL VANGUARDA 7 — COMBATE TÁTICO 3D</string>
+    <string name="btn_sign_in_google">Entrar com Google</string>
+    <string name="auth_tagline">Sincronize sua campanha, arsenal, melhorias e conquistas na nuvem.</string>
+    <string name="menu_continue">Continuar Campanha</string>
+    <string name="menu_new_campaign">Nova Campanha</string>
+    <string name="menu_chapters">Capítulos</string>
+    <string name="menu_arsenal">Arsenal</string>
+    <string name="menu_customize">Personalização &amp; Loja</string>
+    <string name="menu_stats">Estatísticas &amp; Conquistas</string>
+    <string name="menu_settings">Configurações</string>
+    <string name="menu_sign_out">Sair da Conta</string>
+    <string name="hud_paused">MISSÃO PAUSADA</string>
+    <string name="hud_resume">Retomar Combate</string>
+    <string name="hud_restart_checkpoint">Último Checkpoint</string>
+    <string name="hud_restart_mission">Reiniciar Missão</string>
+    <string name="hud_exit_hq">Voltar ao QG</string>
+    <string name="mission_victory_title">MISSÃO CONCLUÍDA</string>
+    <string name="mission_defeat_title">OPERADOR ABATIDO</string>
+    <string name="cd_title_hero">Arte conceitual de Operation: Last Frontier</string>
+    <string name="cd_briefing_ops">Sala tática de operações da Vanguarda 7</string>
+    <string name="cd_pause_button">Pausar missão</string>
+    <string name="cd_aim_button">Mirar sobre o ombro</string>
+    <string name="cd_fire_button">Disparar arma</string>
+    <string name="cd_reload_button">Recarregar arma</string>
+    <string name="cd_cover_button">Entrar ou sair de cobertura e rolar</string>
+    <string name="cd_sprint_button">Correr em sprint</string>
+    <string name="cd_switch_weapon_button">Trocar arma equipada</string>
+    <string name="cd_grenade_button">Lançar granada tática</string>
+    <string name="cd_interact_button">Interagir com objeto</string>
+    <string name="cd_crouch_button">Agachar ou levantar</string>
+</resources>

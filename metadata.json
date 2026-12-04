@@ -1,0 +1,6 @@
+{
+  "name": "Last Frontier",
+  "description": "Operation: Last Frontier — Jogo Android 3D TPS de ação tática em terceira pessoa com sistema de cobertura, campanha de 5 missões, IA de inimigos e progresso sincronizado na nuvem.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

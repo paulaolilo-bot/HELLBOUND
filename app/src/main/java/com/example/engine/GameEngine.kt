@@ -1,0 +1,1628 @@
+package com.example.engine
+
+import com.example.data.CosmeticItem
+import com.example.data.DifficultyLevel
+import com.example.data.EnemyClass
+import com.example.data.GameCatalog
+import com.example.data.GameSettings
+import com.example.data.MissionOutcomePayload
+import com.example.data.PlayerProfile
+import com.example.data.RadioDialogue
+import com.example.data.WeaponCategory
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+class GameEngine(
+    private val chapterNumber: Int,
+    private val profile: PlayerProfile,
+    initialCheckpoint: Int = 0,
+    private val onAudioCue: (AudioCue) -> Unit = {},
+    private val onCheckpointReached: (Int) -> Unit = {},
+    private val onMissionEnded: (MissionOutcomePayload) -> Unit = {}
+) {
+    val input = InputCommandState()
+    val level: LevelBlueprint = WorldLevelBuilder.buildLevel(chapterNumber)
+    val difficulty: DifficultyLevel = profile.difficulty()
+
+    val armorCosmetic: CosmeticItem = GameCatalog.cosmeticById(profile.equippedArmorSkinId)
+    val visorCosmetic: CosmeticItem = GameCatalog.cosmeticById(profile.equippedVisorId)
+    val weaponCamoCosmetic: CosmeticItem = GameCatalog.cosmeticById(profile.equippedWeaponCamoId)
+
+    val player = PlayerState()
+    val weapons: MutableList<WeaponRuntimeState> = mutableListOf()
+    var activeWeaponIndex: Int = 0
+        private set
+
+    val enemies: MutableList<EnemyEntity> = mutableListOf()
+    val projectiles: MutableList<ProjectileEntity> = mutableListOf()
+    val tracers: MutableList<TracerBeam> = mutableListOf()
+    val particles: MutableList<ParticleEntity> = mutableListOf()
+
+    @Volatile var paused: Boolean = false
+    @Volatile var settings: GameSettings = GameSettings()
+
+    // Camera computed state (read by OpenGL renderer)
+    var camEye = Vec3(0f, 2.3f, 30f)
+        private set
+    var camTarget = Vec3(0f, 1.5f, 20f)
+        private set
+    var camFovDeg: Float = 62f
+        private set
+    var camShakeTimer: Float = 0f
+    var camShakeIntensity: Float = 0f
+
+    // Dynamic lighting feedback (muzzle flash, explosion, boss overload)
+    var dynamicLightPos = Vec3(0f, 2f, 0f)
+        private set
+    var dynamicLightColor = floatArrayOf(0f, 0f, 0f)
+        private set
+    private var dynamicLightTimer = 0f
+
+    // Cover proximity indicator (read by renderer & HUD)
+    var nearbyCoverCandidate: CoverCandidate? = null
+        private set
+    var switchCoverCandidate: CoverCandidate? = null
+        private set
+
+    // Mission progression & telemetry
+    var currentObjectiveIndex: Int = 0
+        private set
+    var activeCheckpointIndex: Int = initialCheckpoint.coerceIn(0, level.checkpoints.lastIndex)
+        private set
+    var missionEndState: MissionEndState = MissionEndState.PLAYING
+        private set
+
+    private var nextEnemyId = 1
+    private var elapsedSec = 0f
+    private var footstepTimer = 0f
+    private var hitMarkerTimer = 0f
+    private var hitMarkerCrit = false
+    private var lastHitFeedback = ""
+    private var targetUnderCrosshair = false
+    private val damageArcs = mutableListOf<DirectionalHitArc>()
+
+    private val dialogueQueue = ArrayDeque<RadioDialogue>()
+    private var activeDialogue: RadioDialogue? = null
+    private var dialogueTimer = 0f
+    private var checkpointBannerText: String? = null
+    private var checkpointBannerTimer = 0f
+    private var bossWarningText: String? = null
+    private var bossWarningTimer = 0f
+
+    // Run stats
+    var kills: Int = 0
+        private set
+    var headshots: Int = 0
+        private set
+    var coverKills: Int = 0
+        private set
+    var shotsFired: Int = 0
+        private set
+    var shotsHit: Int = 0
+        private set
+    var score: Int = 0
+        private set
+    var bossDefeated: Boolean = false
+        private set
+    private var outcomeReported = false
+    private var measuredFps = 60
+
+    val activeWeapon: WeaponRuntimeState
+        get() = weapons[activeWeaponIndex]
+
+    init {
+        setupLoadout()
+        spawnAtCheckpoint(activeCheckpointIndex, resetMission = true)
+    }
+
+    private fun setupLoadout() {
+        weapons.clear()
+        val ids = listOf(profile.equippedPrimaryId, profile.equippedSecondaryId).distinct()
+        ids.forEach { id ->
+            val spec = GameCatalog.weaponById(id)
+            val dmgLvl = profile.damageLevel(id)
+            val magLvl = profile.magLevel(id)
+            val relLvl = profile.reloadLevel(id)
+            val recLvl = profile.recoilLevel(id)
+            val magCap = GameCatalog.effectiveMagSize(spec, magLvl)
+            weapons += WeaponRuntimeState(
+                spec = spec,
+                effectiveDamage = GameCatalog.effectiveDamage(spec, dmgLvl),
+                magCapacity = magCap,
+                reloadDuration = GameCatalog.effectiveReloadSec(spec, relLvl),
+                recoilKick = GameCatalog.effectiveRecoil(spec, recLvl),
+                ammoInMag = magCap,
+                reserveAmmo = spec.maxReserveAmmo
+            )
+        }
+        activeWeaponIndex = 0
+    }
+
+    fun respawnAtCheckpoint() {
+        spawnAtCheckpoint(activeCheckpointIndex, resetMission = false)
+    }
+
+    fun restartMissionFull() {
+        activeCheckpointIndex = 0
+        currentObjectiveIndex = 0
+        kills = 0; headshots = 0; coverKills = 0; shotsFired = 0; shotsHit = 0; score = 0
+        elapsedSec = 0f; bossDefeated = false; outcomeReported = false
+        level.blocks.forEach {
+            it.destroyed = false
+            it.interacted = false
+            if (it.style == BlockStyle.EXPLOSIVE_BARREL) it.hp = 35f
+            if (it.style == BlockStyle.SUPPLY_CRATE) it.hp = 60f
+        }
+        setupLoadout()
+        spawnAtCheckpoint(0, resetMission = true)
+    }
+
+    private fun spawnAtCheckpoint(cpIdx: Int, resetMission: Boolean) {
+        val cp = level.checkpoints[cpIdx.coerceIn(0, level.checkpoints.lastIndex)]
+        player.x = cp.spawnX
+        player.y = 0f
+        player.z = cp.spawnZ
+        player.yawDeg = cp.yawDeg
+        player.facingYawDeg = cp.yawDeg
+        player.pitchDeg = -5f
+        player.hp = player.maxHp
+        player.shield = player.maxShield
+        player.stamina = 100f
+        player.grenades = 3
+        player.dead = false
+        player.inCover = false
+        player.coverBlock = null
+        player.peekingFromCover = false
+        player.crouching = false
+        player.reloadTimer = 0f
+        player.rollTimer = 0f
+        player.coverDashTimer = 0f
+        player.animState = PlayerAnimState.IDLE
+        weapons.forEach {
+            it.ammoInMag = it.magCapacity
+            it.reserveAmmo = maxOf(it.reserveAmmo, it.magCapacity * 3)
+        }
+        projectiles.clear()
+        tracers.clear()
+        particles.clear()
+        damageArcs.clear()
+        missionEndState = MissionEndState.PLAYING
+        outcomeReported = false
+
+        if (resetMission) {
+            dialogueQueue.clear()
+            level.chapter.introDialogues.forEach { dialogueQueue.addLast(it) }
+            currentObjectiveIndex = if (cpIdx > 0 && level.objectives.size > 1) 1 else 0
+            spawnWaveForCurrentObjective()
+        } else {
+            // Respawn wave for current objective if player died mid-wave
+            enemies.clear()
+            spawnWaveForCurrentObjective()
+        }
+        updateCamera(1f)
+    }
+
+    private fun spawnWaveForCurrentObjective() {
+        val obj = level.objectives.getOrNull(currentObjectiveIndex) ?: return
+        if (obj.type == ObjectiveType.ELIMINATE_WAVE || obj.type == ObjectiveType.DEFEAT_BOSS) {
+            val wave = level.waves.getOrNull(obj.waveIndex) ?: return
+            enemies.clear()
+            wave.forEach { spawnDef ->
+                val scaledHp = spawnDef.archetype.maxHp * difficulty.enemyHpMult
+                enemies += EnemyEntity(
+                    id = nextEnemyId++,
+                    archetype = spawnDef.archetype,
+                    x = spawnDef.x,
+                    z = spawnDef.z,
+                    spawnX = spawnDef.x,
+                    spawnZ = spawnDef.z,
+                    hp = scaledHp,
+                    maxHp = scaledHp,
+                    aiState = if (spawnDef.archetype == EnemyClass.COLOSSUS_BOSS) EnemyAiState.ATTACK else EnemyAiState.PATROL
+                )
+            }
+            if (obj.type == ObjectiveType.DEFEAT_BOSS) {
+                onAudioCue(AudioCue.ENEMY_ROAR)
+                triggerBossWarning("COLOSSO DO ABISMO EMERGIU — FASE 1: BLINDAGEM SÍSMICA")
+            }
+        }
+    }
+
+    fun update(dtRaw: Float, currentFps: Int = 60) {
+        measuredFps = currentFps
+        if (paused || missionEndState != MissionEndState.PLAYING) return
+        val dt = Math3D.clamp(dtRaw, 0.001f, 0.05f)
+        elapsedSec += dt
+
+        updateTimersAndDialogues(dt)
+        updatePlayerMovementAndCover(dt)
+        updateWeaponsAndCombat(dt)
+        updateProjectiles(dt)
+        updateEnemiesAndBoss(dt)
+        updateParticlesAndTracers(dt)
+        updateObjectives()
+        updateCamera(dt)
+    }
+
+    private fun updateTimersAndDialogues(dt: Float) {
+        if (hitMarkerTimer > 0f) hitMarkerTimer = (hitMarkerTimer - dt).coerceAtLeast(0f)
+        if (camShakeTimer > 0f) camShakeTimer = (camShakeTimer - dt).coerceAtLeast(0f)
+        if (dynamicLightTimer > 0f) {
+            dynamicLightTimer = (dynamicLightTimer - dt).coerceAtLeast(0f)
+            if (dynamicLightTimer <= 0f) {
+                dynamicLightColor = floatArrayOf(0f, 0f, 0f)
+            }
+        }
+        if (checkpointBannerTimer > 0f) {
+            checkpointBannerTimer -= dt
+            if (checkpointBannerTimer <= 0f) checkpointBannerText = null
+        }
+        if (bossWarningTimer > 0f) {
+            bossWarningTimer -= dt
+            if (bossWarningTimer <= 0f) bossWarningText = null
+        }
+
+        val arcIt = damageArcs.iterator()
+        while (arcIt.hasNext()) {
+            val a = arcIt.next()
+            a.timer -= dt
+            if (a.timer <= 0f) arcIt.remove()
+        }
+
+        if (activeDialogue != null) {
+            dialogueTimer -= dt
+            if (dialogueTimer <= 0f) {
+                activeDialogue = null
+            }
+        }
+        if (activeDialogue == null && dialogueQueue.isNotEmpty()) {
+            val next = dialogueQueue.removeFirst()
+            activeDialogue = next
+            dialogueTimer = next.durationSec
+        }
+
+        // Regenerative tactical shield after 3.5s out of fire
+        player.timeSinceDamaged += dt
+        if (player.timeSinceDamaged >= 3.5f && player.shield < player.maxShield && !player.dead) {
+            player.shield = (player.shield + 18f * dt).coerceAtMost(player.maxShield)
+        }
+    }
+
+    private fun updatePlayerMovementAndCover(dt: Float) {
+        // Apply look input
+        val (lookYaw, lookPitch) = input.consumeLookDelta()
+        val sens = settings.aimSensitivity * (if (player.aiming) 0.58f else 1.0f)
+        player.yawDeg = (player.yawDeg + lookYaw * sens) % 360f
+        player.pitchDeg = Math3D.clamp(player.pitchDeg + lookPitch * sens, -38f, 32f)
+
+        // Smooth recoil recovery
+        player.recoilPitchOffset = Math3D.lerp(player.recoilPitchOffset, 0f, dt * 11f)
+        player.aiming = input.aiming && player.rollTimer <= 0f && player.coverDashTimer <= 0f
+
+        // Detect nearby cover & switchable cover
+        nearbyCoverCandidate = Math3D.findNearestCoverCandidate(
+            player.x, player.z, 2.3f, level.blocks
+        )
+        switchCoverCandidate = if (player.inCover) {
+            Math3D.findNearestCoverCandidate(
+                player.x, player.z, 6.2f, level.blocks, excludeBlockId = player.coverBlock?.id
+            )
+        } else null
+
+        // Handle Crouch toggle
+        if (input.crouchPressed) {
+            input.crouchPressed = false
+            if (!player.inCover) {
+                player.crouching = !player.crouching
+            } else {
+                exitCover()
+            }
+        }
+
+        // Handle Cover / Combat Roll / Cover-to-Cover Switch button
+        if (input.coverPressed) {
+            input.coverPressed = false
+            handleCoverOrRollAction()
+        }
+
+        // Cover-to-cover dash interpolation
+        if (player.coverDashTimer > 0f) {
+            player.coverDashTimer = (player.coverDashTimer - dt).coerceAtLeast(0f)
+            player.x = Math3D.lerp(player.x, player.coverDashTargetX, dt * 13f)
+            player.z = Math3D.lerp(player.z, player.coverDashTargetZ, dt * 13f)
+            player.animState = PlayerAnimState.SPRINT
+            player.animTime += dt * 10f
+            return
+        }
+
+        // Combat roll (with invulnerability frames!)
+        if (player.rollTimer > 0f) {
+            player.rollTimer = (player.rollTimer - dt).coerceAtLeast(0f)
+            val rollSpeed = 9.2f
+            val nx = player.x + player.rollDirX * rollSpeed * dt
+            val nz = player.z + player.rollDirZ * rollSpeed * dt
+            val (rx, rz) = Math3D.resolveCircleCollisions(nx, nz, 0.48f, level.blocks)
+            player.x = rx
+            player.z = rz
+            player.animState = PlayerAnimState.ROLL
+            player.animTime += dt * 12f
+            return
+        }
+
+        val moveX = Math3D.clamp(input.moveX, -1f, 1f)
+        val moveY = Math3D.clamp(input.moveY, -1f, 1f)
+        val moveMag = sqrt(moveX * moveX + moveY * moveY).coerceAtMost(1f)
+
+        val yawRad = Math.toRadians(player.yawDeg.toDouble())
+        val fwdX = sin(yawRad).toFloat()
+        val fwdZ = -cos(yawRad).toFloat()
+        val rightX = cos(yawRad).toFloat()
+        val rightZ = sin(yawRad).toFloat()
+
+        val wishX = rightX * moveX + fwdX * moveY
+        val wishZ = rightZ * moveX + fwdZ * moveY
+
+        if (player.inCover && player.coverBlock != null) {
+            val blk = player.coverBlock!!
+            if (blk.destroyed) {
+                exitCover()
+            } else {
+                // Pull back away from cover exits cover smoothly
+                val pullAwayDot = wishX * player.coverNormalX + wishZ * player.coverNormalZ
+                if (pullAwayDot > 0.72f && !player.aiming && !input.firing) {
+                    exitCover()
+                } else {
+                    // Protected lateral slide along cover wall
+                    val slideInput = wishX * player.coverTangentX + wishZ * player.coverTangentZ
+                    val slideSpeed = 3.6f
+                    if (abs(slideInput) > 0.1f && !player.peekingFromCover) {
+                        val nextX = player.x + player.coverTangentX * slideInput * slideSpeed * dt
+                        val nextZ = player.z + player.coverTangentZ * slideInput * slideSpeed * dt
+                        if (abs(player.coverTangentX) > 0.5f) {
+                            player.x = Math3D.clamp(nextX, player.coverMinSlide, player.coverMaxSlide)
+                        } else {
+                            player.z = Math3D.clamp(nextZ, player.coverMinSlide, player.coverMaxSlide)
+                        }
+                        player.animTime += dt * 6f
+                    }
+                    player.peekingFromCover = player.aiming || input.firing
+                    player.facingYawDeg = if (player.peekingFromCover) {
+                        Math3D.lerpAngleDeg(player.facingYawDeg, player.yawDeg, dt * 16f)
+                    } else {
+                        val backYaw = Math3D.yawDegFromDir(player.coverNormalX, player.coverNormalZ)
+                        Math3D.lerpAngleDeg(player.facingYawDeg, backYaw, dt * 12f)
+                    }
+                    player.animState = when {
+                        player.reloadTimer > 0f -> PlayerAnimState.RELOAD
+                        player.peekingFromCover && blk.coverHeight == CoverHeight.LOW -> PlayerAnimState.COVER_PEEK_TOP
+                        player.peekingFromCover -> PlayerAnimState.COVER_PEEK_SIDE
+                        abs(slideInput) > 0.15f -> PlayerAnimState.COVER_MOVE
+                        else -> PlayerAnimState.COVER_IDLE
+                    }
+                    player.stamina = (player.stamina + 28f * dt).coerceAtMost(100f)
+                    return
+                }
+            }
+        }
+
+        // Standard movement (Walk / Run / Sprint / Crouch / Aim-Walk)
+        val wantsSprint = (input.sprinting || moveY > 0.92f) && !player.aiming && !player.crouching && moveMag > 0.5f && player.stamina > 6f
+        player.sprinting = wantsSprint
+        if (wantsSprint) {
+            player.stamina = (player.stamina - 24f * dt).coerceAtLeast(0f)
+        } else {
+            player.stamina = (player.stamina + 20f * dt).coerceAtMost(100f)
+        }
+
+        val speed = when {
+            player.aiming -> 2.75f
+            player.crouching -> 3.0f
+            player.sprinting -> 7.6f
+            moveMag < 0.55f -> 3.2f
+            else -> 5.3f
+        }
+
+        if (moveMag > 0.06f) {
+            val len = sqrt(wishX * wishX + wishZ * wishZ).coerceAtLeast(0.001f)
+            val dx = (wishX / len) * speed * moveMag * dt
+            val dz = (wishZ / len) * speed * moveMag * dt
+            val (rx, rz) = Math3D.resolveCircleCollisions(player.x + dx, player.z + dz, 0.48f, level.blocks)
+            player.x = Math3D.clamp(rx, -level.arenaHalfX + 1.2f, level.arenaHalfX - 1.2f)
+            player.z = Math3D.clamp(rz, -level.arenaHalfZ + 1.2f, level.arenaHalfZ - 1.2f)
+
+            val targetFace = if (player.aiming || input.firing) player.yawDeg else Math3D.yawDegFromDir(wishX, wishZ)
+            player.facingYawDeg = Math3D.lerpAngleDeg(player.facingYawDeg, targetFace, dt * 13f)
+            player.animTime += dt * (speed * 1.45f)
+
+            footstepTimer -= dt
+            if (footstepTimer <= 0f) {
+                footstepTimer = if (player.sprinting) 0.28f else 0.44f
+                onAudioCue(AudioCue.FOOTSTEP)
+            }
+        } else if (player.aiming || input.firing) {
+            player.facingYawDeg = Math3D.lerpAngleDeg(player.facingYawDeg, player.yawDeg, dt * 16f)
+        }
+
+        player.animState = when {
+            player.reloadTimer > 0f -> PlayerAnimState.RELOAD
+            player.crouching -> PlayerAnimState.CROUCH
+            moveMag <= 0.08f -> PlayerAnimState.IDLE
+            player.sprinting -> PlayerAnimState.SPRINT
+            moveMag < 0.55f || player.aiming -> PlayerAnimState.WALK
+            else -> PlayerAnimState.RUN
+        }
+    }
+
+    fun handleCoverOrRollAction() {
+        if (player.inCover) {
+            val switchTarget = switchCoverCandidate
+            if (switchTarget != null) {
+                attachToCover(switchTarget, dash = true)
+            } else {
+                exitCover()
+            }
+            return
+        }
+        val candidate = nearbyCoverCandidate
+        if (candidate != null) {
+            attachToCover(candidate, dash = false)
+        } else if (player.stamina >= 22f && player.rollTimer <= 0f) {
+            // Execute tactical Combat Roll in movement direction (or forward)
+            player.stamina = (player.stamina - 22f).coerceAtLeast(0f)
+            val yawRad = Math.toRadians(player.yawDeg.toDouble())
+            val fwdX = sin(yawRad).toFloat()
+            val fwdZ = -cos(yawRad).toFloat()
+            val rightX = cos(yawRad).toFloat()
+            val rightZ = sin(yawRad).toFloat()
+            val rx = rightX * input.moveX + fwdX * input.moveY
+            val rz = rightZ * input.moveX + fwdZ * input.moveY
+            val rLen = sqrt(rx * rx + rz * rz)
+            if (rLen > 0.2f) {
+                player.rollDirX = rx / rLen
+                player.rollDirZ = rz / rLen
+            } else {
+                player.rollDirX = fwdX
+                player.rollDirZ = fwdZ
+            }
+            player.rollTimer = 0.42f
+            player.crouching = false
+            onAudioCue(AudioCue.COVER_SNAP)
+        }
+    }
+
+    private fun attachToCover(c: CoverCandidate, dash: Boolean) {
+        player.inCover = true
+        player.crouching = false
+        player.sprinting = false
+        player.coverBlock = c.block
+        player.coverNormalX = c.normalX
+        player.coverNormalZ = c.normalZ
+        player.coverTangentX = c.tangentX
+        player.coverTangentZ = c.tangentZ
+        player.coverMinSlide = c.minSlide
+        player.coverMaxSlide = c.maxSlide
+        if (dash) {
+            player.coverDashTargetX = c.snapX
+            player.coverDashTargetZ = c.snapZ
+            player.coverDashTimer = 0.24f
+            player.animState = PlayerAnimState.SPRINT
+        } else {
+            player.x = c.snapX
+            player.z = c.snapZ
+            player.animState = PlayerAnimState.COVER_IDLE
+        }
+        onAudioCue(AudioCue.COVER_SNAP)
+    }
+
+    private fun exitCover() {
+        player.inCover = false
+        player.coverBlock = null
+        player.peekingFromCover = false
+        if (player.rollTimer <= 0f) {
+            player.animState = PlayerAnimState.IDLE
+        }
+    }
+
+    private fun updateWeaponsAndCombat(dt: Float) {
+        if (player.fireCooldown > 0f) player.fireCooldown = (player.fireCooldown - dt).coerceAtLeast(0f)
+        if (player.muzzleFlashTimer > 0f) player.muzzleFlashTimer = (player.muzzleFlashTimer - dt).coerceAtLeast(0f)
+        if (player.activeReloadBuffTimer > 0f) player.activeReloadBuffTimer = (player.activeReloadBuffTimer - dt).coerceAtLeast(0f)
+
+        // Weapon Switch
+        if (input.switchWeaponPressed) {
+            input.switchWeaponPressed = false
+            if (weapons.size > 1) {
+                activeWeaponIndex = (activeWeaponIndex + 1) % weapons.size
+                player.reloadTimer = 0f
+                player.activeReloadAttempted = false
+                onAudioCue(AudioCue.COVER_SNAP)
+            }
+        }
+
+        // Reload & Gears-inspired Active Reload timing mechanic
+        if (input.reloadPressed) {
+            input.reloadPressed = false
+            handleReloadInput()
+        }
+        if (player.reloadTimer > 0f) {
+            player.reloadTimer -= dt
+            if (player.reloadTimer <= 0f) {
+                finishReload(perfect = false)
+            }
+        }
+
+        // Grenade throw
+        if (input.grenadePressed) {
+            input.grenadePressed = false
+            throwGrenade()
+        }
+
+        // Object Interaction (ammo caches, medkits, terminals, beacons)
+        if (input.interactPressed) {
+            input.interactPressed = false
+            handleInteract()
+        }
+
+        // Check if crosshair is over an enemy (for tactical red reticle)
+        val aimOrigin = computeAimRayOrigin()
+        val aimDir = Math3D.forwardFromYawPitch(player.yawDeg, player.pitchDeg + player.recoilPitchOffset)
+        targetUnderCrosshair = enemies.any { e ->
+            e.alive && Math3D.raycastEnemyHitbox(
+                aimOrigin, aimDir, e.x, e.y, e.z, e.radius * 1.15f, e.height,
+                e.archetype == EnemyClass.COLOSSUS_BOSS, activeWeapon.spec.rangeMeters
+            ) != null
+        }
+
+        // Fire weapon
+        if (input.firing && player.fireCooldown <= 0f && player.reloadTimer <= 0f && player.rollTimer <= 0f) {
+            fireActiveWeapon()
+        }
+    }
+
+    fun handleReloadInput() {
+        val w = activeWeapon
+        if (player.reloadTimer > 0f) {
+            // Active Reload check!
+            if (!player.activeReloadAttempted) {
+                player.activeReloadAttempted = true
+                val progress = 1f - (player.reloadTimer / player.reloadTotal).coerceIn(0f, 1f)
+                if (progress in 0.54f..0.72f) {
+                    finishReload(perfect = true)
+                } else {
+                    // Slight jam penalty on mistimed active reload
+                    player.reloadTimer += 0.35f
+                }
+            }
+            return
+        }
+        if (w.ammoInMag < w.magCapacity && w.reserveAmmo > 0) {
+            player.reloadTotal = w.reloadDuration
+            player.reloadTimer = w.reloadDuration
+            player.activeReloadAttempted = false
+            onAudioCue(AudioCue.RELOAD_START)
+        }
+    }
+
+    private fun finishReload(perfect: Boolean) {
+        val w = activeWeapon
+        val needed = w.magCapacity - w.ammoInMag
+        val loaded = minOf(needed, w.reserveAmmo)
+        w.ammoInMag += loaded
+        w.reserveAmmo -= loaded
+        player.reloadTimer = 0f
+        player.activeReloadAttempted = false
+        if (perfect) {
+            player.activeReloadBuffTimer = 6.0f
+            lastHitFeedback = "RECARGA ATIVA +25% DANO"
+            hitMarkerTimer = 0.65f
+            hitMarkerCrit = true
+            onAudioCue(AudioCue.ACTIVE_RELOAD_SUCCESS)
+        }
+    }
+
+    fun fireActiveWeapon() {
+        val w = activeWeapon
+        if (w.ammoInMag <= 0) {
+            handleReloadInput()
+            return
+        }
+        w.ammoInMag--
+        shotsFired++
+        player.fireCooldown = 60f / w.spec.fireRateRpm
+        player.muzzleFlashTimer = 0.06f
+
+        val buffMult = if (player.activeReloadBuffTimer > 0f) 1.25f else 1.0f
+        val muzzlePos = computeMuzzleWorldPos()
+        val aimOrigin = computeAimRayOrigin()
+        val baseDir = Math3D.forwardFromYawPitch(player.yawDeg, player.pitchDeg + player.recoilPitchOffset)
+
+        // Dynamic muzzle flash light & recoil kick
+        dynamicLightPos = muzzlePos
+        dynamicLightColor = if (w.spec.category == WeaponCategory.EXPERIMENTAL) {
+            floatArrayOf(0.2f, 0.88f, 1.0f)
+        } else {
+            floatArrayOf(1.0f, 0.72f, 0.30f)
+        }
+        dynamicLightTimer = 0.08f
+
+        player.recoilPitchOffset = (player.recoilPitchOffset + w.recoilKick * (if (player.aiming) 0.65f else 1.0f))
+            .coerceAtMost(7.5f)
+        addCameraShake(0.08f, w.recoilKick * 0.035f)
+        playWeaponAudio(w.spec.category)
+
+        // Alert nearby patrolling enemies to gunshot noise
+        alertEnemiesToNoise(player.x, player.z, 26f)
+
+        // Explosive launcher shoots physical grenade projectile; other weapons use crisp hitscan + 3D tracer
+        if (w.spec.category == WeaponCategory.EXPLOSIVE) {
+            val speed = 28f
+            projectiles += ProjectileEntity(
+                x = muzzlePos.x, y = muzzlePos.y, z = muzzlePos.z,
+                vx = baseDir.x * speed, vy = baseDir.y * speed + 3.2f, vz = baseDir.z * speed,
+                fromPlayer = true,
+                damage = w.effectiveDamage * buffMult,
+                explosiveRadius = w.spec.explosiveRadius,
+                gravity = 12.5f,
+                colorRgb = floatArrayOf(1.0f, 0.45f, 0.14f),
+                scale = 0.22f
+            )
+            return
+        }
+
+        val spreadMult = when {
+            player.aiming -> 0.38f
+            player.inCover -> 0.55f
+            player.crouching -> 0.65f
+            else -> 1.15f
+        }
+        val tracerColor = if (w.spec.category == WeaponCategory.EXPERIMENTAL) {
+            floatArrayOf(0.18f, 0.92f, 1.0f)
+        } else {
+            floatArrayOf(1.0f, 0.85f, 0.42f)
+        }
+
+        var connectedAnyPellet = false
+        for (p in 0 until w.spec.pellets) {
+            val spreadRad = Math.toRadians((w.spec.spreadDeg * spreadMult).toDouble()).toFloat()
+            val dir = Vec3(
+                baseDir.x + (Random.nextFloat() - 0.5f) * 2f * spreadRad,
+                baseDir.y + (Random.nextFloat() - 0.5f) * 2f * spreadRad,
+                baseDir.z + (Random.nextFloat() - 0.5f) * 2f * spreadRad
+            ).normalized()
+
+            val worldHit = Math3D.raycastWorld(
+                aimOrigin, dir, w.spec.rangeMeters, level.blocks,
+                ignoreLowCover = player.inCover && player.peekingFromCover
+            )
+            var bestDist = worldHit?.first ?: w.spec.rangeMeters
+            var hitEnemy: EnemyEntity? = null
+            var hitRegion: HitRegion = HitRegion.TORSO
+
+            for (e in enemies) {
+                if (!e.alive) continue
+                val res = Math3D.raycastEnemyHitbox(
+                    aimOrigin, dir, e.x, e.y, e.z, e.radius, e.height,
+                    e.archetype == EnemyClass.COLOSSUS_BOSS, bestDist
+                )
+                if (res != null && res.first < bestDist) {
+                    bestDist = res.first
+                    hitEnemy = e
+                    hitRegion = res.second
+                }
+            }
+
+            val hitPoint = aimOrigin + dir * bestDist
+            tracers += TracerBeam(muzzlePos, hitPoint, tracerColor)
+
+            if (hitEnemy != null) {
+                connectedAnyPellet = true
+                val armorFactor = if (hitRegion == HitRegion.HEAD || hitRegion == HitRegion.WEAK_POINT) {
+                    1.0f
+                } else {
+                    (hitEnemy.archetype.armorMultiplier * w.spec.armorPiercing).coerceAtMost(1.25f)
+                }
+                val finalDamage = w.effectiveDamage * buffMult * hitRegion.multiplier * armorFactor
+                applyDamageToEnemy(hitEnemy, finalDamage, hitRegion, hitPoint)
+                if (w.spec.explosiveRadius > 0f) {
+                    triggerExplosion(hitPoint, w.spec.explosiveRadius, w.effectiveDamage * 0.45f, fromPlayer = true)
+                }
+            } else if (worldHit != null) {
+                val blk = worldHit.second
+                spawnImpactParticles(hitPoint, floatArrayOf(0.95f, 0.78f, 0.42f), 5)
+                if (blk.destructible && !blk.destroyed) {
+                    damageWorldBlock(blk, w.effectiveDamage * buffMult)
+                }
+            }
+        }
+
+        if (connectedAnyPellet) shotsHit++
+        if (w.ammoInMag <= 0 && w.reserveAmmo > 0) {
+            handleReloadInput()
+        }
+    }
+
+    fun throwGrenade() {
+        if (player.grenades <= 0 || player.dead) return
+        player.grenades--
+        val origin = computeMuzzleWorldPos()
+        val dir = Math3D.forwardFromYawPitch(player.yawDeg, (player.pitchDeg + 12f).coerceAtMost(36f))
+        val speed = 18.5f
+        projectiles += ProjectileEntity(
+            x = origin.x, y = origin.y + 0.25f, z = origin.z,
+            vx = dir.x * speed, vy = dir.y * speed + 4.8f, vz = dir.z * speed,
+            fromPlayer = true,
+            damage = 165f,
+            explosiveRadius = 6.2f,
+            gravity = 16.0f,
+            colorRgb = floatArrayOf(0.25f, 0.95f, 0.45f),
+            scale = 0.20f,
+            lifeSec = 2.0f
+        )
+        onAudioCue(AudioCue.LAUNCHER_SHOT)
+    }
+
+    fun findNearbyInteractable(): WorldBlock? {
+        var best: WorldBlock? = null
+        var bestDistSq = 3.2f * 3.2f
+        for (b in level.blocks) {
+            if (b.destroyed || b.interacted) continue
+            val interactable = b.style == BlockStyle.AMMO_CACHE ||
+                b.style == BlockStyle.MEDKIT_STATION ||
+                b.style == BlockStyle.TERMINAL ||
+                b.style == BlockStyle.EXTRACTION_BEACON
+            if (!interactable) continue
+            val dx = player.x - b.cx
+            val dz = player.z - b.cz
+            val dSq = dx * dx + dz * dz
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq
+                best = b
+            }
+        }
+        return best
+    }
+
+    fun handleInteract() {
+        val target = findNearbyInteractable() ?: return
+        when (target.style) {
+            BlockStyle.AMMO_CACHE -> {
+                weapons.forEach { it.reserveAmmo = it.spec.maxReserveAmmo }
+                player.grenades = 3
+                target.interacted = true
+                lastHitFeedback = "MUNIÇÃO E GRANADAS REABASTECIDAS"
+                hitMarkerTimer = 0.9f
+                hitMarkerCrit = false
+                onAudioCue(AudioCue.ACTIVE_RELOAD_SUCCESS)
+            }
+            BlockStyle.MEDKIT_STATION -> {
+                player.hp = player.maxHp
+                player.shield = player.maxShield
+                target.interacted = true
+                lastHitFeedback = "INTEGRIDADE RESTAURADA 100%"
+                hitMarkerTimer = 0.9f
+                hitMarkerCrit = false
+                onAudioCue(AudioCue.ACTIVE_RELOAD_SUCCESS)
+            }
+            BlockStyle.TERMINAL, BlockStyle.EXTRACTION_BEACON -> {
+                target.interacted = true
+                score += 250
+                onAudioCue(AudioCue.OBJECTIVE_COMPLETE)
+                checkpointBannerText = "SISTEMA ATIVADO — CHECKPOINT SALVO"
+                checkpointBannerTimer = 3.5f
+                advanceCheckpointIfAvailable()
+            }
+            else -> Unit
+        }
+    }
+
+    private fun applyDamageToEnemy(enemy: EnemyEntity, damage: Float, region: HitRegion, hitPos: Vec3) {
+        if (!enemy.alive) return
+        enemy.hp -= damage
+        enemy.hitFlashTimer = 0.14f
+        if (enemy.aiState == EnemyAiState.PATROL || enemy.aiState == EnemyAiState.INVESTIGATE) {
+            enemy.aiState = EnemyAiState.ATTACK
+        } else if (damage > 35f && enemy.archetype != EnemyClass.COLOSSUS_BOSS && enemy.archetype != EnemyClass.JUGGERNAUT) {
+            enemy.aiState = EnemyAiState.STAGGER
+            enemy.stateTimer = 0.35f
+        }
+
+        val isCrit = region == HitRegion.HEAD || region == HitRegion.WEAK_POINT
+        hitMarkerTimer = 0.25f
+        hitMarkerCrit = isCrit
+        lastHitFeedback = if (isCrit) "${region.labelPt} ${damage.toInt()}" else "${damage.toInt()}"
+        onAudioCue(if (isCrit) AudioCue.HEADSHOT_CRIT else AudioCue.HIT_MARKER)
+        spawnImpactParticles(hitPos, if (isCrit) floatArrayOf(1.0f, 0.82f, 0.18f) else floatArrayOf(0.85f, 0.16f, 0.16f), 7)
+
+        if (enemy.hp <= 0f) {
+            enemy.alive = false
+            kills++
+            if (isCrit) headshots++
+            if (player.inCover) coverKills++
+            score += (enemy.archetype.xpReward * (if (isCrit) 2 else 1))
+            if (enemy.archetype == EnemyClass.COLOSSUS_BOSS) {
+                bossDefeated = true
+                triggerExplosion(Vec3(enemy.x, 2.2f, enemy.z), 8f, 0f, fromPlayer = true)
+            } else {
+                spawnImpactParticles(Vec3(enemy.x, 1.1f, enemy.z), floatArrayOf(0.95f, 0.35f, 0.15f), 14)
+            }
+        }
+    }
+
+    private fun damageWorldBlock(blk: WorldBlock, damage: Float) {
+        blk.hp -= damage
+        if (blk.hp <= 0f && !blk.destroyed) {
+            blk.destroyed = true
+            if (blk.style == BlockStyle.EXPLOSIVE_BARREL) {
+                triggerExplosion(Vec3(blk.cx, blk.cy, blk.cz), 6.5f, 180f, fromPlayer = true)
+            } else {
+                spawnImpactParticles(Vec3(blk.cx, blk.cy, blk.cz), blk.colorRgb, 12)
+                // Crate drops ammo bonus
+                activeWeapon.reserveAmmo = (activeWeapon.reserveAmmo + activeWeapon.magCapacity)
+                    .coerceAtMost(activeWeapon.spec.maxReserveAmmo)
+            }
+        }
+    }
+
+    private fun triggerExplosion(center: Vec3, radius: Float, maxDamage: Float, fromPlayer: Boolean) {
+        onAudioCue(AudioCue.EXPLOSION)
+        addCameraShake(0.35f, 0.24f)
+        dynamicLightPos = center + Vec3(0f, 1.2f, 0f)
+        dynamicLightColor = floatArrayOf(1.0f, 0.52f, 0.14f)
+        dynamicLightTimer = 0.28f
+        spawnImpactParticles(center, floatArrayOf(1.0f, 0.48f, 0.12f), 26)
+        spawnImpactParticles(center, floatArrayOf(0.28f, 0.28f, 0.30f), 14)
+
+        if (maxDamage <= 0f) return
+        val rSq = radius * radius
+        if (fromPlayer) {
+            for (e in enemies) {
+                if (!e.alive) continue
+                val dx = e.x - center.x
+                val dz = e.z - center.z
+                val dSq = dx * dx + dz * dz
+                if (dSq < rSq) {
+                    val falloff = 1f - (sqrt(dSq) / radius) * 0.65f
+                    applyDamageToEnemy(e, maxDamage * falloff, HitRegion.TORSO, Vec3(e.x, 1.2f, e.z))
+                }
+            }
+            // Chain-detonate nearby explosive barrels
+            for (b in level.blocks) {
+                if (b.destructible && !b.destroyed && b.style == BlockStyle.EXPLOSIVE_BARREL) {
+                    val dx = b.cx - center.x
+                    val dz = b.cz - center.z
+                    if (dx * dx + dz * dz < rSq) {
+                        damageWorldBlock(b, maxDamage)
+                    }
+                }
+            }
+        } else {
+            val dx = player.x - center.x
+            val dz = player.z - center.z
+            val dSq = dx * dx + dz * dz
+            if (dSq < rSq) {
+                val falloff = 1f - (sqrt(dSq) / radius) * 0.65f
+                applyDamageToPlayer(maxDamage * falloff, center.x, center.z)
+            }
+        }
+    }
+
+    private fun updateProjectiles(dt: Float) {
+        val it = projectiles.iterator()
+        while (it.hasNext()) {
+            val p = it.next()
+            p.lifeSec -= dt
+            if (p.lifeSec <= 0f || !p.active) {
+                if (p.explosiveRadius > 0f && p.active) {
+                    triggerExplosion(Vec3(p.x, p.y, p.z), p.explosiveRadius, p.damage, p.fromPlayer)
+                }
+                it.remove()
+                continue
+            }
+            val prev = Vec3(p.x, p.y, p.z)
+            p.vy -= p.gravity * dt
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            p.z += p.vz * dt
+
+            // Ground collision
+            if (p.y <= 0.08f) {
+                if (p.explosiveRadius > 0f) {
+                    triggerExplosion(Vec3(p.x, 0.25f, p.z), p.explosiveRadius, p.damage, p.fromPlayer)
+                } else {
+                    spawnImpactParticles(Vec3(p.x, 0.1f, p.z), p.colorRgb, 4)
+                }
+                it.remove()
+                continue
+            }
+
+            // World block collision
+            val step = Vec3(p.x - prev.x, p.y - prev.y, p.z - prev.z)
+            val dist = step.length()
+            if (dist > 0.001f) {
+                val hitWall = Math3D.raycastWorld(prev, step * (1f / dist), dist, level.blocks)
+                if (hitWall != null) {
+                    val hp = prev + step * (hitWall.first / dist)
+                    if (p.explosiveRadius > 0f) {
+                        triggerExplosion(hp, p.explosiveRadius, p.damage, p.fromPlayer)
+                    } else {
+                        spawnImpactParticles(hp, p.colorRgb, 4)
+                    }
+                    it.remove()
+                    continue
+                }
+            }
+
+            if (p.fromPlayer) {
+                var hit = false
+                for (e in enemies) {
+                    if (!e.alive) continue
+                    val dx = p.x - e.x
+                    val dz = p.z - e.z
+                    if (dx * dx + dz * dz < (e.radius + p.scale) * (e.radius + p.scale) && p.y in 0f..e.height) {
+                        if (p.explosiveRadius > 0f) {
+                            triggerExplosion(Vec3(p.x, p.y, p.z), p.explosiveRadius, p.damage, true)
+                        } else {
+                            applyDamageToEnemy(e, p.damage, HitRegion.TORSO, Vec3(p.x, p.y, p.z))
+                        }
+                        hit = true
+                        break
+                    }
+                }
+                if (hit) it.remove()
+            } else {
+                // Enemy projectile vs player (with cover protection!)
+                val dx = p.x - player.x
+                val dz = p.z - player.z
+                val playerHeight = if (player.inCover && !player.peekingFromCover) 0.95f else 1.75f
+                if (dx * dx + dz * dz < 0.55f * 0.55f && p.y in 0f..playerHeight) {
+                    if (p.explosiveRadius > 0f) {
+                        triggerExplosion(Vec3(p.x, p.y, p.z), p.explosiveRadius, p.damage, false)
+                    } else {
+                        applyDamageToPlayer(p.damage, prev.x, prev.z)
+                    }
+                    it.remove()
+                }
+            }
+        }
+    }
+
+    private fun updateEnemiesAndBoss(dt: Float) {
+        val playerEye = Vec3(player.x, if (player.inCover && !player.peekingFromCover) 0.85f else 1.55f, player.z)
+        val pendingSpawns = mutableListOf<EnemyEntity>()
+
+        for (e in enemies) {
+            if (!e.alive) continue
+            e.animTime += dt * 5f
+            if (e.hitFlashTimer > 0f) e.hitFlashTimer = (e.hitFlashTimer - dt).coerceAtLeast(0f)
+            if (e.attackCooldown > 0f) e.attackCooldown = (e.attackCooldown - dt).coerceAtLeast(0f)
+
+            val dx = player.x - e.x
+            val dz = player.z - e.z
+            val distToPlayer = sqrt(dx * dx + dz * dz).coerceAtLeast(0.01f)
+            val dirToPlayerX = dx / distToPlayer
+            val dirToPlayerZ = dz / distToPlayer
+
+            if (e.archetype == EnemyClass.COLOSSUS_BOSS) {
+                updateBossBehavior(e, dt, distToPlayer, dirToPlayerX, dirToPlayerZ, playerEye, pendingSpawns)
+                continue
+            }
+
+            if (e.aiState == EnemyAiState.STAGGER) {
+                e.stateTimer -= dt
+                if (e.stateTimer <= 0f) e.aiState = EnemyAiState.ATTACK
+                continue
+            }
+
+            val enemyEye = Vec3(e.x, e.height * 0.78f, e.z)
+            val canSeePlayer = distToPlayer < 34f && Math3D.hasLineOfSight(enemyEye, playerEye, level.blocks)
+
+            // State transitions
+            when (e.aiState) {
+                EnemyAiState.PATROL -> {
+                    if (canSeePlayer || distToPlayer < 16f) {
+                        e.aiState = if (e.archetype.usesCover) EnemyAiState.SEEK_COVER else EnemyAiState.CHASE
+                        onAudioCue(AudioCue.ENEMY_ROAR)
+                    } else {
+                        // Gentle patrol around spawn
+                        val targetX = e.spawnX + sin(elapsedSec * 0.6f + e.id).toFloat() * 3.2f
+                        val targetZ = e.spawnZ + cos(elapsedSec * 0.5f + e.id).toFloat() * 2.0f
+                        moveEnemyTowards(e, targetX, targetZ, e.archetype.moveSpeed * 0.45f, dt)
+                    }
+                }
+                EnemyAiState.INVESTIGATE -> {
+                    if (canSeePlayer) {
+                        e.aiState = EnemyAiState.ATTACK
+                    } else {
+                        val ix = e.investigateX ?: e.spawnX
+                        val iz = e.investigateZ ?: e.spawnZ
+                        moveEnemyTowards(e, ix, iz, e.archetype.moveSpeed * 0.75f, dt)
+                        if (abs(e.x - ix) < 1.2f && abs(e.z - iz) < 1.2f) {
+                            e.aiState = EnemyAiState.PATROL
+                        }
+                    }
+                }
+                EnemyAiState.SEEK_COVER -> {
+                    if (e.targetCoverX == null) {
+                        val cov = Math3D.findNearestCoverCandidate(e.x, e.z, 9f, level.blocks)
+                        if (cov != null) {
+                            // Pick side facing away from player
+                            val awayX = cov.block.cx - dirToPlayerX * (cov.block.halfX + 0.9f)
+                            val awayZ = cov.block.cz - dirToPlayerZ * (cov.block.halfZ + 0.9f)
+                            e.targetCoverX = awayX
+                            e.targetCoverZ = awayZ
+                        } else {
+                            e.aiState = EnemyAiState.ATTACK
+                        }
+                    }
+                    val cx = e.targetCoverX
+                    val cz = e.targetCoverZ
+                    if (cx != null && cz != null) {
+                        moveEnemyTowards(e, cx, cz, e.archetype.moveSpeed, dt)
+                        if (abs(e.x - cx) < 0.8f && abs(e.z - cz) < 0.8f) {
+                            e.aiState = EnemyAiState.ATTACK
+                            e.stateTimer = 3.5f
+                        }
+                    }
+                }
+                EnemyAiState.RETREAT -> {
+                    val awayX = e.x - dirToPlayerX * 6f
+                    val awayZ = e.z - dirToPlayerZ * 6f
+                    moveEnemyTowards(e, awayX, awayZ, e.archetype.moveSpeed * 0.95f, dt)
+                    e.stateTimer -= dt
+                    if (e.stateTimer <= 0f || distToPlayer > 14f) {
+                        e.aiState = EnemyAiState.ATTACK
+                    }
+                }
+                EnemyAiState.FLANK -> {
+                    val side = if (e.id % 2 == 0) 1f else -1f
+                    val perpX = -dirToPlayerZ * side
+                    val perpZ = dirToPlayerX * side
+                    val flankX = player.x + perpX * 4.5f
+                    val flankZ = player.z + perpZ * 4.5f
+                    moveEnemyTowards(e, flankX, flankZ, e.archetype.moveSpeed * 1.05f, dt)
+                    if (distToPlayer < e.archetype.attackRange + 1.0f) {
+                        e.aiState = EnemyAiState.ATTACK
+                    }
+                }
+                EnemyAiState.CHASE -> {
+                    if (e.archetype == EnemyClass.STALKER && distToPlayer in 6f..18f) {
+                        e.aiState = EnemyAiState.FLANK
+                    } else if (distToPlayer <= e.archetype.attackRange * 0.92f && canSeePlayer) {
+                        e.aiState = EnemyAiState.ATTACK
+                    } else {
+                        moveEnemyTowards(e, player.x, player.z, e.archetype.moveSpeed, dt)
+                    }
+                }
+                EnemyAiState.ATTACK -> {
+                    e.yawDeg = Math3D.lerpAngleDeg(e.yawDeg, Math3D.yawDegFromDir(dirToPlayerX, dirToPlayerZ), dt * 10f)
+                    if (e.archetype.usesCover && distToPlayer < 6.5f && e.hp < e.maxHp * 0.45f) {
+                        e.aiState = EnemyAiState.RETREAT
+                        e.stateTimer = 2.2f
+                        continue
+                    }
+                    if (!canSeePlayer || distToPlayer > e.archetype.attackRange) {
+                        e.aiState = if (e.archetype == EnemyClass.STALKER) EnemyAiState.FLANK else EnemyAiState.CHASE
+                        continue
+                    }
+                    // Melee or Ranged attack
+                    if (e.attackCooldown <= 0f) {
+                        e.attackCooldown = e.archetype.fireCooldown
+                        val dmg = e.archetype.attackDamage * difficulty.enemyDamageMult
+                        when (e.archetype) {
+                            EnemyClass.SKITTERER, EnemyClass.STALKER -> {
+                                if (distToPlayer <= e.archetype.attackRange + 0.6f) {
+                                    applyDamageToPlayer(dmg, e.x, e.z)
+                                }
+                            }
+                            EnemyClass.ARTIFICER -> {
+                                // Lobs corrosive mortar arc over player cover!
+                                val flightT = (distToPlayer / 16f).coerceIn(0.6f, 1.8f)
+                                val g = 14f
+                                val vx = dx / flightT
+                                val vz = dz / flightT
+                                val vy = (0.5f * g * flightT * flightT - 1.2f) / flightT
+                                projectiles += ProjectileEntity(
+                                    x = e.x, y = e.height * 0.85f, z = e.z,
+                                    vx = vx, vy = vy, vz = vz,
+                                    fromPlayer = false,
+                                    damage = dmg,
+                                    explosiveRadius = 3.2f,
+                                    gravity = g,
+                                    colorRgb = floatArrayOf(0.32f, 0.96f, 0.24f),
+                                    scale = 0.24f,
+                                    lifeSec = 3.0f
+                                )
+                            }
+                            else -> {
+                                // Spitter / Juggernaut direct bio-plasma bolt
+                                val speed = if (e.archetype == EnemyClass.JUGGERNAUT) 22f else 25f
+                                val aimY = if (player.inCover && !player.peekingFromCover) 0.85f else 1.25f
+                                val dir = Vec3(player.x - e.x, aimY - e.height * 0.72f, player.z - e.z).normalized()
+                                projectiles += ProjectileEntity(
+                                    x = e.x + dir.x * 0.8f, y = e.height * 0.72f, z = e.z + dir.z * 0.8f,
+                                    vx = dir.x * speed, vy = dir.y * speed, vz = dir.z * speed,
+                                    fromPlayer = false,
+                                    damage = dmg,
+                                    explosiveRadius = 0f,
+                                    gravity = 0f,
+                                    colorRgb = floatArrayOf(1.0f, 0.28f, 0.16f),
+                                    scale = if (e.archetype == EnemyClass.JUGGERNAUT) 0.22f else 0.14f
+                                )
+                            }
+                        }
+                    }
+                }
+                EnemyAiState.STAGGER -> Unit
+            }
+        }
+        if (pendingSpawns.isNotEmpty()) {
+            enemies.addAll(pendingSpawns)
+        }
+    }
+
+    private fun updateBossBehavior(
+        boss: EnemyEntity,
+        dt: Float,
+        distToPlayer: Float,
+        dirX: Float,
+        dirZ: Float,
+        playerEye: Vec3,
+        pendingSpawns: MutableList<EnemyEntity>
+    ) {
+        val hpRatio = boss.hp / boss.maxHp
+        val newPhase = when {
+            hpRatio > 0.66f -> 1
+            hpRatio > 0.33f -> 2
+            else -> 3
+        }
+        if (newPhase != boss.bossPhase) {
+            boss.bossPhase = newPhase
+            boss.bossCoreExposed = true
+            onAudioCue(AudioCue.ENEMY_ROAR)
+            addCameraShake(0.45f, 0.25f)
+            if (newPhase == 2) {
+                triggerBossWarning("FASE 2 — FÚRIA DE PLASMA! RASTEJADORES CONVOSCO!")
+                level.chapter.midDialogues.forEach { dialogueQueue.addLast(it) }
+                // Summon 2 Skitterer reinforcements (added safely after loop)
+                pendingSpawns += EnemyEntity(nextEnemyId++, EnemyClass.SKITTERER, -10f, 0f, -8f, -10f, -8f, hp = EnemyClass.SKITTERER.maxHp, maxHp = EnemyClass.SKITTERER.maxHp, aiState = EnemyAiState.CHASE)
+                pendingSpawns += EnemyEntity(nextEnemyId++, EnemyClass.SKITTERER, 10f, 0f, -8f, 10f, -8f, hp = EnemyClass.SKITTERER.maxHp, maxHp = EnemyClass.SKITTERER.maxHp, aiState = EnemyAiState.CHASE)
+            } else {
+                triggerBossWarning("FASE 3 — SOBRECARGA DO NÚCLEO! FOGO NO PONTO FRACO!")
+            }
+        }
+
+        boss.yawDeg = Math3D.lerpAngleDeg(boss.yawDeg, Math3D.yawDegFromDir(dirX, dirZ), dt * 4.5f)
+        if (distToPlayer > 11f) {
+            moveEnemyTowards(boss, player.x, player.z, boss.archetype.moveSpeed * (1f + (boss.bossPhase - 1) * 0.18f), dt)
+        }
+
+        // Standard plasma volley
+        if (boss.attackCooldown <= 0f) {
+            boss.attackCooldown = (1.55f - boss.bossPhase * 0.25f).coerceAtLeast(0.75f)
+            val dmg = boss.archetype.attackDamage * difficulty.enemyDamageMult
+            val spreadCount = if (boss.bossPhase >= 2) 3 else 1
+            for (s in -(spreadCount / 2)..(spreadCount / 2)) {
+                val ang = Math.toRadians((boss.yawDeg + s * 9f).toDouble())
+                val vx = sin(ang).toFloat() * 24f
+                val vz = -cos(ang).toFloat() * 24f
+                val vy = ((playerEye.y - 2.6f) / (distToPlayer / 24f)).coerceIn(-6f, 4f)
+                projectiles += ProjectileEntity(
+                    x = boss.x, y = 2.6f, z = boss.z,
+                    vx = vx, vy = vy, vz = vz,
+                    fromPlayer = false,
+                    damage = dmg * 0.72f,
+                    explosiveRadius = if (boss.bossPhase == 3) 2.2f else 0f,
+                    gravity = 0f,
+                    colorRgb = floatArrayOf(1.0f, 0.22f, 0.10f),
+                    scale = 0.28f
+                )
+            }
+        }
+
+        // Boss Special telegraphed attack: Seismic Shockwave / Core Barrage
+        boss.bossSpecialTimer -= dt
+        if (boss.bossSpecialTimer <= 0f) {
+            boss.bossTelegraphTimer = 1.4f
+            boss.bossCoreExposed = true
+            boss.bossSpecialTimer = (7.2f - boss.bossPhase * 1.1f).coerceAtLeast(4.2f)
+            triggerBossWarning("ALERTA: ONDA SÍSMICA DO COLOSSO — BUSQUE COBERTURA!")
+            onAudioCue(AudioCue.ENEMY_ROAR)
+        }
+        if (boss.bossTelegraphTimer > 0f) {
+            boss.bossTelegraphTimer -= dt
+            dynamicLightPos = Vec3(boss.x, 3.0f, boss.z)
+            dynamicLightColor = floatArrayOf(1.0f, 0.22f, 0.08f)
+            dynamicLightTimer = 0.15f
+            if (boss.bossTelegraphTimer <= 0f) {
+                triggerExplosion(Vec3(boss.x, 0.8f, boss.z), 10.5f, 34f * difficulty.enemyDamageMult, fromPlayer = false)
+                boss.bossCoreExposed = boss.bossPhase == 3
+            }
+        }
+    }
+
+    private fun moveEnemyTowards(e: EnemyEntity, tx: Float, tz: Float, speed: Float, dt: Float) {
+        val dx = tx - e.x
+        val dz = tz - e.z
+        val dist = sqrt(dx * dx + dz * dz)
+        if (dist < 0.2f) return
+        val nx = e.x + (dx / dist) * speed * dt
+        val nz = e.z + (dz / dist) * speed * dt
+        val (rx, rz) = Math3D.resolveCircleCollisions(nx, nz, e.radius, level.blocks)
+        e.x = Math3D.clamp(rx, -level.arenaHalfX + 1.5f, level.arenaHalfX - 1.5f)
+        e.z = Math3D.clamp(rz, -level.arenaHalfZ + 1.5f, level.arenaHalfZ - 1.5f)
+        e.yawDeg = Math3D.lerpAngleDeg(e.yawDeg, Math3D.yawDegFromDir(dx, dz), dt * 8f)
+    }
+
+    private fun alertEnemiesToNoise(noiseX: Float, noiseZ: Float, radius: Float) {
+        val rSq = radius * radius
+        for (e in enemies) {
+            if (!e.alive || e.aiState != EnemyAiState.PATROL) continue
+            val dx = e.x - noiseX
+            val dz = e.z - noiseZ
+            if (dx * dx + dz * dz <= rSq) {
+                e.aiState = EnemyAiState.INVESTIGATE
+                e.investigateX = noiseX
+                e.investigateZ = noiseZ
+            }
+        }
+    }
+
+    fun applyDamageToPlayer(rawDamage: Float, sourceX: Float, sourceZ: Float) {
+        if (player.dead || missionEndState != MissionEndState.PLAYING) return
+        // Combat roll grants brief invulnerability frames
+        if (player.rollTimer > 0.08f) return
+
+        // Directional cover damage mitigation!
+        val fromX = sourceX - player.x
+        val fromZ = sourceZ - player.z
+        val len = sqrt(fromX * fromX + fromZ * fromZ).coerceAtLeast(0.01f)
+        var damage = rawDamage
+        if (player.inCover && !player.peekingFromCover) {
+            // Cover normal points AWAY from the barrier toward the player.
+            // If incoming shot originates on the opposite side of the barrier (dot < -0.25), cover absorbs it!
+            val dot = (fromX / len) * player.coverNormalX + (fromZ / len) * player.coverNormalZ
+            if (dot < -0.25f) {
+                spawnImpactParticles(Vec3(player.x - player.coverNormalX * 0.45f, 0.9f, player.z - player.coverNormalZ * 0.45f), floatArrayOf(0.85f, 0.82f, 0.72f), 4)
+                return
+            }
+            damage *= 0.75f
+        }
+
+        player.timeSinceDamaged = 0f
+        onAudioCue(AudioCue.PLAYER_DAMAGED)
+        addCameraShake(0.18f, 0.14f)
+
+        // Compute directional red damage arc relative to player camera yaw
+        val worldAngle = Math3D.yawDegFromDir(fromX, fromZ)
+        var rel = (worldAngle - player.yawDeg) % 360f
+        if (rel > 180f) rel -= 360f
+        if (rel < -180f) rel += 360f
+        damageArcs += DirectionalHitArc(rel)
+
+        // Shield absorbs first, then HP
+        if (player.shield > 0f) {
+            val absorbed = minOf(player.shield, damage)
+            player.shield -= absorbed
+            damage -= absorbed
+        }
+        if (damage > 0f) {
+            player.hp = (player.hp - damage).coerceAtLeast(0f)
+        }
+
+        if (player.hp <= 0f) {
+            player.dead = true
+            player.animState = PlayerAnimState.DEAD
+            missionEndState = MissionEndState.DEFEAT
+            reportOutcomeIfNeeded(completed = false)
+        }
+    }
+
+    private fun updateObjectives() {
+        val obj = level.objectives.getOrNull(currentObjectiveIndex) ?: return
+        val objectiveDone = when (obj.type) {
+            ObjectiveType.ELIMINATE_WAVE, ObjectiveType.DEFEAT_BOSS ->
+                enemies.none { it.alive }
+            ObjectiveType.INTERACT_OBJECT -> {
+                val targetBlk = level.blocks.firstOrNull { it.id == obj.targetBlockId }
+                targetBlk?.interacted == true
+            }
+        }
+
+        if (objectiveDone) {
+            currentObjectiveIndex++
+            if (currentObjectiveIndex >= level.objectives.size) {
+                missionEndState = MissionEndState.VICTORY
+                dialogueQueue.clear()
+                activeDialogue = level.chapter.outroDialogue
+                dialogueTimer = 8f
+                onAudioCue(AudioCue.OBJECTIVE_COMPLETE)
+                reportOutcomeIfNeeded(completed = true)
+            } else {
+                onAudioCue(AudioCue.OBJECTIVE_COMPLETE)
+                advanceCheckpointIfAvailable()
+                if (currentObjectiveIndex == 1 && level.chapter.midDialogues.isNotEmpty() && chapterNumber != 5) {
+                    level.chapter.midDialogues.forEach { dialogueQueue.addLast(it) }
+                }
+                spawnWaveForCurrentObjective()
+            }
+        }
+    }
+
+    private fun advanceCheckpointIfAvailable() {
+        if (activeCheckpointIndex < level.checkpoints.lastIndex) {
+            activeCheckpointIndex++
+            checkpointBannerText = "CHECKPOINT ALCANÇADO — PROGRESSO SINCRONIZADO"
+            checkpointBannerTimer = 3.2f
+            onCheckpointReached(activeCheckpointIndex)
+        }
+    }
+
+    private fun reportOutcomeIfNeeded(completed: Boolean) {
+        if (outcomeReported) return
+        outcomeReported = true
+        val xpEarned = if (completed) {
+            ((level.chapter.completionXp + kills * 22 + headshots * 18) * difficulty.rewardMult).toInt()
+        } else {
+            (kills * 12 + headshots * 10)
+        }
+        val creditsEarned = if (completed) {
+            ((level.chapter.completionCredits + kills * 14 + coverKills * 8) * difficulty.rewardMult).toInt()
+        } else {
+            (kills * 6)
+        }
+        onMissionEnded(
+            MissionOutcomePayload(
+                chapterNumber = chapterNumber,
+                completed = completed,
+                score = score + if (completed) 500 else 0,
+                durationSeconds = elapsedSec.toInt().coerceAtLeast(1),
+                difficulty = difficulty,
+                kills = kills,
+                headshots = headshots,
+                coverKills = coverKills,
+                shotsFired = shotsFired,
+                shotsHit = shotsHit,
+                bossDefeated = bossDefeated,
+                checkpointIndex = activeCheckpointIndex,
+                xpEarned = xpEarned,
+                creditsEarned = creditsEarned
+            )
+        )
+    }
+
+    private fun updateParticlesAndTracers(dt: Float) {
+        val tIt = tracers.iterator()
+        while (tIt.hasNext()) {
+            val t = tIt.next()
+            t.lifeSec -= dt
+            if (t.lifeSec <= 0f) tIt.remove()
+        }
+        val pIt = particles.iterator()
+        while (pIt.hasNext()) {
+            val p = pIt.next()
+            p.lifeSec -= dt
+            if (p.lifeSec <= 0f) {
+                pIt.remove()
+                continue
+            }
+            p.vy -= 9.5f * dt
+            p.x += p.vx * dt
+            p.y = (p.y + p.vy * dt).coerceAtLeast(0.05f)
+            p.z += p.vz * dt
+        }
+    }
+
+    private fun spawnImpactParticles(pos: Vec3, colorRgb: FloatArray, count: Int) {
+        val cap = settings.graphicsQuality.maxParticles
+        val allowed = (cap - particles.size).coerceAtLeast(0).coerceAtMost(count)
+        for (i in 0 until allowed) {
+            particles += ParticleEntity(
+                x = pos.x, y = pos.y, z = pos.z,
+                vx = (Random.nextFloat() - 0.5f) * 6.5f,
+                vy = Random.nextFloat() * 4.5f + 1.0f,
+                vz = (Random.nextFloat() - 0.5f) * 6.5f,
+                colorRgb = colorRgb,
+                size = 0.11f + Random.nextFloat() * 0.14f,
+                lifeSec = 0.25f + Random.nextFloat() * 0.35f,
+                maxLifeSec = 0.6f
+            )
+        }
+    }
+
+    private fun updateCamera(dt: Float) {
+        // Over-the-right-shoulder tactical Gears-style third-person camera
+        val targetFov = if (player.aiming) activeWeapon.spec.adsZoomFov else if (player.sprinting) 68f else 60f
+        camFovDeg = Math3D.lerp(camFovDeg, targetFov, dt * 11f)
+
+        val yawRad = Math.toRadians(player.yawDeg.toDouble())
+        val pitchRad = Math.toRadians((player.pitchDeg + player.recoilPitchOffset).toDouble())
+        val fwd = Vec3(
+            (sin(yawRad) * cos(pitchRad)).toFloat(),
+            sin(pitchRad).toFloat(),
+            (-cos(yawRad) * cos(pitchRad)).toFloat()
+        ).normalized()
+        val right = Vec3(cos(yawRad).toFloat(), 0f, sin(yawRad).toFloat())
+
+        val pivotY = when {
+            player.rollTimer > 0f -> 1.05f
+            player.inCover && !player.peekingFromCover -> 1.15f
+            player.crouching -> 1.25f
+            else -> 1.62f
+        }
+        val shoulderRight = if (player.aiming) 0.72f else 0.85f
+        val camDist = if (player.aiming) 2.25f else 4.15f
+
+        val pivot = Vec3(player.x, pivotY, player.z) + right * shoulderRight
+        val desiredEye = pivot - fwd * camDist + Vec3(0f, 0.22f, 0f)
+
+        // Prevent camera clipping behind walls
+        val toEye = desiredEye - pivot
+        val toEyeLen = toEye.length().coerceAtLeast(0.01f)
+        val wallHit = Math3D.raycastWorld(pivot, toEye * (1f / toEyeLen), toEyeLen, level.blocks, ignoreLowCover = true)
+        var resolvedEye = if (wallHit != null) {
+            pivot + (toEye * (1f / toEyeLen)) * (wallHit.first - 0.28f).coerceAtLeast(0.6f)
+        } else {
+            desiredEye
+        }
+
+        if (camShakeTimer > 0f) {
+            val amp = camShakeIntensity * (camShakeTimer / 0.35f).coerceIn(0f, 1f)
+            resolvedEye = resolvedEye + Vec3(
+                (Random.nextFloat() - 0.5f) * amp,
+                (Random.nextFloat() - 0.5f) * amp,
+                (Random.nextFloat() - 0.5f) * amp
+            )
+        }
+
+        camEye = resolvedEye
+        camTarget = pivot + fwd * 22f
+    }
+
+    private fun computeAimRayOrigin(): Vec3 = camEye
+
+    private fun computeMuzzleWorldPos(): Vec3 {
+        val yawRad = Math.toRadians(player.yawDeg.toDouble())
+        val fwd = Vec3(sin(yawRad).toFloat(), 0f, -cos(yawRad).toFloat())
+        val right = Vec3(cos(yawRad).toFloat(), 0f, sin(yawRad).toFloat())
+        val h = if (player.crouching || (player.inCover && !player.peekingFromCover)) 1.05f else 1.48f
+        return Vec3(player.x, h, player.z) + right * 0.38f + fwd * 0.78f
+    }
+
+    private fun addCameraShake(duration: Float, intensity: Float) {
+        camShakeTimer = maxOf(camShakeTimer, duration)
+        camShakeIntensity = maxOf(camShakeIntensity, intensity)
+    }
+
+    private fun triggerBossWarning(text: String) {
+        bossWarningText = text
+        bossWarningTimer = 4.2f
+    }
+
+    private fun playWeaponAudio(cat: WeaponCategory) {
+        val cue = when (cat) {
+            WeaponCategory.PISTOL -> AudioCue.PISTOL_SHOT
+            WeaponCategory.ASSAULT_RIFLE -> AudioCue.RIFLE_SHOT
+            WeaponCategory.SHOTGUN -> AudioCue.SHOTGUN_SHOT
+            WeaponCategory.SNIPER -> AudioCue.SNIPER_SHOT
+            WeaponCategory.HEAVY_MG -> AudioCue.HEAVY_SHOT
+            WeaponCategory.EXPLOSIVE -> AudioCue.LAUNCHER_SHOT
+            WeaponCategory.EXPERIMENTAL -> AudioCue.PLASMA_SHOT
+        }
+        onAudioCue(cue)
+    }
+
+    fun buildHudSnapshot(): HudSnapshot {
+        val obj = level.objectives.getOrNull(currentObjectiveIndex)
+        val aliveCount = enemies.count { it.alive }
+        val progress = when (obj?.type) {
+            ObjectiveType.ELIMINATE_WAVE -> "Hostis restantes: $aliveCount"
+            ObjectiveType.DEFEAT_BOSS -> "Fase ${enemies.firstOrNull { it.archetype == EnemyClass.COLOSSUS_BOSS }?.bossPhase ?: 3}/3"
+            ObjectiveType.INTERACT_OBJECT -> "Aproxime-se e pressione INTERAGIR"
+            null -> "Setor limpo"
+        }
+
+        val nearbyInteract = findNearbyInteractable()
+        val interactPrompt = when (nearbyInteract?.style) {
+            BlockStyle.AMMO_CACHE -> "Reabastecer Munição"
+            BlockStyle.MEDKIT_STATION -> "Usar Kit Médico"
+            BlockStyle.TERMINAL -> "Ativar Terminal Tático"
+            BlockStyle.EXTRACTION_BEACON -> "Abrir Comporta Blindada"
+            else -> null
+        }
+
+        val boss = enemies.firstOrNull { it.alive && it.archetype == EnemyClass.COLOSSUS_BOSS }
+
+        // Mini tactical radar blips rotated into player-facing frame
+        val radarRange = 28f
+        val yawRad = Math.toRadians((-player.yawDeg).toDouble())
+        val cosY = cos(yawRad).toFloat()
+        val sinY = sin(yawRad).toFloat()
+        val blips = mutableListOf<RadarBlip>()
+        for (e in enemies) {
+            if (!e.alive) continue
+            val dx = e.x - player.x
+            val dz = e.z - player.z
+            val rx = (dx * cosY - dz * sinY) / radarRange
+            val rz = (dx * sinY + dz * cosY) / radarRange
+            val dist = sqrt(rx * rx + rz * rz)
+            val clampScale = if (dist > 0.92f) 0.92f / dist else 1f
+            blips += RadarBlip(rx * clampScale, rz * clampScale, e.archetype == EnemyClass.COLOSSUS_BOSS, false)
+        }
+        if (obj != null) {
+            val dx = obj.waypointX - player.x
+            val dz = obj.waypointZ - player.z
+            val rx = (dx * cosY - dz * sinY) / radarRange
+            val rz = (dx * sinY + dz * cosY) / radarRange
+            val dist = sqrt(rx * rx + rz * rz).coerceAtLeast(0.01f)
+            val clampScale = if (dist > 0.94f) 0.94f / dist else 1f
+            blips += RadarBlip(rx * clampScale, rz * clampScale, false, true)
+        }
+
+        val w = activeWeapon
+        val reloadProgress = if (player.reloadTimer > 0f) {
+            1f - (player.reloadTimer / player.reloadTotal).coerceIn(0f, 1f)
+        } else 0f
+
+        val xpPreview = if (missionEndState == MissionEndState.VICTORY) {
+            ((level.chapter.completionXp + kills * 22 + headshots * 18) * difficulty.rewardMult).toInt()
+        } else kills * 12
+        val creditsPreview = if (missionEndState == MissionEndState.VICTORY) {
+            ((level.chapter.completionCredits + kills * 14 + coverKills * 8) * difficulty.rewardMult).toInt()
+        } else kills * 6
+
+        return HudSnapshot(
+            chapterNumber = chapterNumber,
+            chapterTitle = "${level.chapter.code} — ${level.chapter.title}",
+            objectiveText = obj?.titlePt ?: "Missão Concluída",
+            objectiveProgress = progress,
+            hp = player.hp.toInt(),
+            maxHp = player.maxHp.toInt(),
+            shield = player.shield.toInt(),
+            maxShield = player.maxShield.toInt(),
+            stamina = player.stamina.toInt(),
+            weaponName = w.spec.name,
+            weaponCategory = w.spec.category.labelPt,
+            ammoInMag = w.ammoInMag,
+            magCapacity = w.magCapacity,
+            reserveAmmo = w.reserveAmmo,
+            grenades = player.grenades,
+            isReloading = player.reloadTimer > 0f,
+            reloadProgress = reloadProgress,
+            activeReloadBuffActive = player.activeReloadBuffTimer > 0f,
+            isAiming = player.aiming,
+            isInCover = player.inCover,
+            isCrouching = player.crouching,
+            isSprinting = player.sprinting,
+            canSnapCover = !player.inCover && nearbyCoverCandidate != null,
+            canSwitchCover = player.inCover && switchCoverCandidate != null,
+            interactPrompt = interactPrompt,
+            crosshairSpread = (if (player.aiming) 0.55f else 1.0f) + player.recoilPitchOffset * 0.14f,
+            targetUnderCrosshair = targetUnderCrosshair,
+            hitMarkerTimer = hitMarkerTimer,
+            hitMarkerCritical = hitMarkerCrit,
+            lastHitFeedbackText = lastHitFeedback,
+            damageArcs = damageArcs.toList(),
+            activeDialogue = activeDialogue,
+            checkpointBannerText = checkpointBannerText,
+            bossName = boss?.archetype?.displayNamePt,
+            bossHpFraction = if (boss != null) (boss.hp / boss.maxHp).coerceIn(0f, 1f) else 0f,
+            bossPhase = boss?.bossPhase ?: 1,
+            bossWarningText = bossWarningText,
+            radarBlips = blips,
+            kills = kills,
+            headshots = headshots,
+            coverKills = coverKills,
+            score = score,
+            elapsedSec = elapsedSec.toInt(),
+            fps = measuredFps,
+            missionEndState = missionEndState,
+            xpEarned = xpPreview,
+            creditsEarned = creditsPreview
+        )
+    }
+}

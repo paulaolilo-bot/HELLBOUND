@@ -1,0 +1,114 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Cloud-synced campaign progress, arsenal unlocks/upgrades, cosmetic skins, achievements, and combat stats for a Vanguard soldier.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "callsign": { "type": "string", "description": "Soldier tactical callsign (1-32 chars)." },
+        "xp": { "type": "integer", "description": "Total accumulated experience points." },
+        "level": { "type": "integer", "description": "Soldier level (1-100)." },
+        "tacticalCredits": { "type": "integer", "description": "In-game Tactical Credits earned from combat and missions." },
+        "selectedDifficulty": { "type": "string", "enum": ["RECRUIT", "VETERAN", "FRONTIER"], "description": "Active campaign difficulty." },
+        "highestUnlockedChapter": { "type": "integer", "description": "Highest unlocked campaign chapter (1-5)." },
+        "lastPlayedChapter": { "type": "integer", "description": "Most recently played chapter (1-5)." },
+        "lastCheckpointIndex": { "type": "integer", "description": "Active checkpoint index inside lastPlayedChapter (0-10)." },
+        "completedChapters": { "type": "array", "description": "List of completed chapter numbers." },
+        "unlockedWeaponIds": { "type": "array", "description": "List of unlocked weapon IDs." },
+        "weaponDamageLevels": { "type": "object", "description": "Upgrade tier (0-5) per weaponId for damage." },
+        "weaponMagLevels": { "type": "object", "description": "Upgrade tier (0-5) per weaponId for magazine capacity." },
+        "weaponReloadLevels": { "type": "object", "description": "Upgrade tier (0-5) per weaponId for reload speed." },
+        "weaponRecoilLevels": { "type": "object", "description": "Upgrade tier (0-5) per weaponId for recoil control." },
+        "equippedPrimaryId": { "type": "string", "description": "Equipped primary weapon ID." },
+        "equippedSecondaryId": { "type": "string", "description": "Equipped secondary weapon ID." },
+        "ownedSkinIds": { "type": "array", "description": "Owned armor, visor, and weapon camo cosmetic IDs." },
+        "equippedArmorSkinId": { "type": "string", "description": "Equipped armor skin ID." },
+        "equippedVisorId": { "type": "string", "description": "Equipped visor tint ID." },
+        "equippedWeaponCamoId": { "type": "string", "description": "Equipped weapon camo ID." },
+        "unlockedAchievementIds": { "type": "array", "description": "Unlocked achievement IDs." },
+        "totalKills": { "type": "integer", "description": "Total Abissal eliminations." },
+        "headshots": { "type": "integer", "description": "Total critical headshot eliminations." },
+        "coverKills": { "type": "integer", "description": "Total eliminations while using cover." },
+        "shotsFired": { "type": "integer", "description": "Total rounds fired." },
+        "shotsHit": { "type": "integer", "description": "Total rounds that connected." },
+        "missionsCompleted": { "type": "integer", "description": "Total mission completions." },
+        "bossDefeatedCount": { "type": "integer", "description": "Total Colosso do Abismo defeats." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "callsign",
+        "xp",
+        "level",
+        "tacticalCredits",
+        "selectedDifficulty",
+        "highestUnlockedChapter",
+        "lastPlayedChapter",
+        "lastCheckpointIndex",
+        "completedChapters",
+        "unlockedWeaponIds",
+        "weaponDamageLevels",
+        "weaponMagLevels",
+        "weaponReloadLevels",
+        "weaponRecoilLevels",
+        "equippedPrimaryId",
+        "equippedSecondaryId",
+        "ownedSkinIds",
+        "equippedArmorSkinId",
+        "equippedVisorId",
+        "equippedWeaponCamoId",
+        "unlockedAchievementIds",
+        "totalKills",
+        "headshots",
+        "coverKills",
+        "shotsFired",
+        "shotsHit",
+        "missionsCompleted",
+        "bossDefeatedCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MissionRecord": {
+      "title": "MissionRecord",
+      "description": "Per-chapter best performance record for a signed-in soldier.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "chapterNumber": { "type": "integer", "description": "Chapter number (1-5)." },
+        "bestScore": { "type": "integer", "description": "Best score achieved in this chapter." },
+        "bestTimeSeconds": { "type": "integer", "description": "Fastest completion time in seconds." },
+        "highestDifficultyCleared": { "type": "string", "enum": ["NONE", "RECRUIT", "VETERAN", "FRONTIER"], "description": "Highest cleared difficulty." },
+        "completed": { "type": "boolean", "description": "Whether the chapter has been completed." },
+        "kills": { "type": "integer", "description": "Best elimination count in chapter." },
+        "headshots": { "type": "integer", "description": "Best headshot count in chapter." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "chapterNumber",
+        "bestScore",
+        "bestTimeSeconds",
+        "highestDifficultyCleared",
+        "completed",
+        "kills",
+        "headshots",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Primary soldier profile and campaign progression document owned by userId."
+    },
+    "/users/{userId}/missionRecords/{missionId}": {
+      "schema": { "$ref": "#/entities/MissionRecord" },
+      "description": "Per-chapter completion records owned by userId."
+    }
+  }
+}

@@ -1,0 +1,197 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDifficulty(val) {
+      return val is string && val.size() <= 16 && val in ['RECRUIT', 'VETERAN', 'FRONTIER'];
+    }
+
+    function isValidClearedDifficulty(val) {
+      return val is string && val.size() <= 16 && val in ['NONE', 'RECRUIT', 'VETERAN', 'FRONTIER'];
+    }
+
+    function isValidShortString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNonNegInt(val, maxVal) {
+      return val is int && val >= 0 && val <= maxVal;
+    }
+
+    function isBoundedStringList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || (val[0] is string && val[0].size() <= 64));
+    }
+
+    function isBoundedIntList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is int);
+    }
+
+    function isUpgradeMap(val) {
+      return val is map && val.size() <= 12;
+    }
+
+    function isValidPlayerProfile(data, expectedUid) {
+      return data.userId is string && data.userId.size() <= 128 && data.userId == expectedUid &&
+        isValidShortString(data.callsign, 1, 32) &&
+        isNonNegInt(data.xp, 10000000) &&
+        data.level is int && data.level >= 1 && data.level <= 100 &&
+        isNonNegInt(data.tacticalCredits, 10000000) &&
+        isValidDifficulty(data.selectedDifficulty) &&
+        data.highestUnlockedChapter is int && data.highestUnlockedChapter >= 1 && data.highestUnlockedChapter <= 5 &&
+        data.lastPlayedChapter is int && data.lastPlayedChapter >= 1 && data.lastPlayedChapter <= 5 &&
+        data.lastCheckpointIndex is int && data.lastCheckpointIndex >= 0 && data.lastCheckpointIndex <= 10 &&
+        isBoundedIntList(data.completedChapters, 10) &&
+        isBoundedStringList(data.unlockedWeaponIds, 12) &&
+        isUpgradeMap(data.weaponDamageLevels) &&
+        isUpgradeMap(data.weaponMagLevels) &&
+        isUpgradeMap(data.weaponReloadLevels) &&
+        isUpgradeMap(data.weaponRecoilLevels) &&
+        isValidShortString(data.equippedPrimaryId, 1, 32) &&
+        isValidShortString(data.equippedSecondaryId, 1, 32) &&
+        isBoundedStringList(data.ownedSkinIds, 30) &&
+        isValidShortString(data.equippedArmorSkinId, 1, 32) &&
+        isValidShortString(data.equippedVisorId, 1, 32) &&
+        isValidShortString(data.equippedWeaponCamoId, 1, 32) &&
+        isBoundedStringList(data.unlockedAchievementIds, 30) &&
+        isNonNegInt(data.totalKills, 10000000) &&
+        isNonNegInt(data.headshots, 10000000) &&
+        isNonNegInt(data.coverKills, 10000000) &&
+        isNonNegInt(data.shotsFired, 100000000) &&
+        isNonNegInt(data.shotsHit, 100000000) &&
+        isNonNegInt(data.missionsCompleted, 100000) &&
+        isNonNegInt(data.bossDefeatedCount, 100000) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMissionRecord(data, expectedUid) {
+      return data.userId is string && data.userId.size() <= 128 && data.userId == expectedUid &&
+        data.chapterNumber is int && data.chapterNumber >= 1 && data.chapterNumber <= 5 &&
+        isNonNegInt(data.bestScore, 10000000) &&
+        isNonNegInt(data.bestTimeSeconds, 86400) &&
+        isValidClearedDifficulty(data.highestDifficultyCleared) &&
+        data.completed is bool &&
+        isNonNegInt(data.kills, 10000) &&
+        isNonNegInt(data.headshots, 10000) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'callsign', 'xp', 'level', 'tacticalCredits', 'selectedDifficulty',
+          'highestUnlockedChapter', 'lastPlayedChapter', 'lastCheckpointIndex', 'completedChapters',
+          'unlockedWeaponIds', 'weaponDamageLevels', 'weaponMagLevels', 'weaponReloadLevels', 'weaponRecoilLevels',
+          'equippedPrimaryId', 'equippedSecondaryId', 'ownedSkinIds',
+          'equippedArmorSkinId', 'equippedVisorId', 'equippedWeaponCamoId',
+          'unlockedAchievementIds', 'totalKills', 'headshots', 'coverKills',
+          'shotsFired', 'shotsHit', 'missionsCompleted', 'bossDefeatedCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'callsign', 'xp', 'level', 'tacticalCredits', 'selectedDifficulty',
+          'highestUnlockedChapter', 'lastPlayedChapter', 'lastCheckpointIndex', 'completedChapters',
+          'unlockedWeaponIds', 'weaponDamageLevels', 'weaponMagLevels', 'weaponReloadLevels', 'weaponRecoilLevels',
+          'equippedPrimaryId', 'equippedSecondaryId', 'ownedSkinIds',
+          'equippedArmorSkinId', 'equippedVisorId', 'equippedWeaponCamoId',
+          'unlockedAchievementIds', 'totalKills', 'headshots', 'coverKills',
+          'shotsFired', 'shotsHit', 'missionsCompleted', 'bossDefeatedCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidPlayerProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidPlayerProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          // Action: Update campaign progress, stats, XP, credits, achievements
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'xp', 'level', 'tacticalCredits', 'selectedDifficulty',
+            'highestUnlockedChapter', 'lastPlayedChapter', 'lastCheckpointIndex', 'completedChapters',
+            'unlockedWeaponIds', 'unlockedAchievementIds',
+            'totalKills', 'headshots', 'coverKills', 'shotsFired', 'shotsHit',
+            'missionsCompleted', 'bossDefeatedCount', 'updatedAt'
+          ]) ||
+          // Action: Arsenal weapon upgrade or loadout equip
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'tacticalCredits', 'unlockedWeaponIds',
+            'weaponDamageLevels', 'weaponMagLevels', 'weaponReloadLevels', 'weaponRecoilLevels',
+            'equippedPrimaryId', 'equippedSecondaryId', 'updatedAt'
+          ]) ||
+          // Action: Cosmetic store purchase or skin/visor/camo equip
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'tacticalCredits', 'ownedSkinIds',
+            'equippedArmorSkinId', 'equippedVisorId', 'equippedWeaponCamoId',
+            'callsign', 'selectedDifficulty', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /missionRecords/{missionId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(missionId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(missionId) &&
+          incoming().keys().hasAll([
+            'userId', 'chapterNumber', 'bestScore', 'bestTimeSeconds',
+            'highestDifficultyCleared', 'completed', 'kills', 'headshots',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'chapterNumber', 'bestScore', 'bestTimeSeconds',
+            'highestDifficultyCleared', 'completed', 'kills', 'headshots',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidMissionRecord(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(missionId) &&
+          isValidMissionRecord(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().chapterNumber == existing().chapterNumber &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'bestScore', 'bestTimeSeconds', 'highestDifficultyCleared',
+            'completed', 'kills', 'headshots', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(missionId);
+      }
+    }
+  }
+}
