@@ -68,9 +68,23 @@ class MatrixTransformStack {
         r: Float, g: Float, b: Float, a: Float = 1f,
         emissive: Float = 0f,
         patternMode: Int = 4,
-        metallic: Float = 0.72f,
-        roughness: Float = 0.32f
+        metallic: Float = 0.78f,
+        roughness: Float = 0.28f,
+        aoStrength: Float = 0.90f,
+        subsurface: Float = -1f,
+        clearcoat: Float = -1f
     ) {
+        val resolvedSubsurface = if (subsurface >= 0f) subsurface else when (patternMode) {
+            5 -> 0.45f // Organic Abyssal chitin carapace
+            else -> 0.0f
+        }
+        val resolvedClearcoat = if (clearcoat >= 0f) clearcoat else when (patternMode) {
+            6 -> 1.0f  // Optical visor glass / glowing tactical LED cell
+            5 -> 0.68f // Moist organic Abyssal exoskeleton
+            4 -> 0.24f // Brushed heavy titanium/steel COG armor plating
+            else -> 0.04f // Matte ballistic kevlar undersuit / fabric pouches
+        }
+
         push()
         scale(sx, sy, sz)
         Matrix.multiplyMM(mvpTemp, 0, vpMatrix, 0, current, 0)
@@ -81,6 +95,9 @@ class MatrixTransformStack {
         GLES30.glUniform1i(shader.uPatternMode, patternMode)
         GLES30.glUniform1f(shader.uMetallic, metallic)
         GLES30.glUniform1f(shader.uRoughness, roughness)
+        GLES30.glUniform1f(shader.uAoStrength, aoStrength)
+        GLES30.glUniform1f(shader.uSubsurface, resolvedSubsurface)
+        GLES30.glUniform1f(shader.uClearcoat, resolvedClearcoat)
         mesh.draw()
         pop()
     }

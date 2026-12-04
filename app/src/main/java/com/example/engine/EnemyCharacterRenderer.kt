@@ -118,9 +118,9 @@ class EnemyCharacterRenderer(
         // Hunched Locust-style armored torso
         xf.push(); xf.translate(0f, 0.32f, -0.04f); xf.rotateX(-14f)
         xf.drawPart(shader, vpMatrix, meshes.taperedChest, 0.62f, 0.62f, 0.44f, 0.26f + flash, 0.22f, 0.28f, 1f, flash, 5, 0.45f, 0.38f)
-        // Glowing dorsal bio-sac
+        // Glowing dorsal bio-sac with deep organic subsurface scattering
         xf.push(); xf.translate(0f, 0.08f, 0.24f)
-        xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.30f, 0.34f, 0.22f, 0.96f, 0.32f, 0.14f, 1f, 0.85f, 6, 0.6f, 0.18f)
+        xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.30f, 0.34f, 0.22f, 0.96f, 0.32f, 0.14f, 1f, 0.85f, 6, 0.18f, 0.16f, 0.72f, subsurface = 0.92f, clearcoat = 0.95f)
         xf.pop()
         // Spiked shoulder chitin pauldrons
         for (side in listOf(-1f, 1f)) {
@@ -267,12 +267,12 @@ class EnemyCharacterRenderer(
         // Armored toxic grenadier torso
         xf.push(); xf.translate(0f, 0.34f, 0f); xf.rotateX(-12f)
         xf.drawPart(shader, vpMatrix, meshes.taperedChest, 0.78f, 0.72f, 0.60f, 0.22f + flash, 0.32f, 0.22f, 1f, flash, 5, 0.48f, 0.36f)
-        // Dual Glowing Translucent Acid Canisters on back!
+        // Dual Glowing Translucent Acid Canisters on back with organic SSS + wet glass clearcoat
         for (side in listOf(-1f, 1f)) {
             xf.push(); xf.translate(side * 0.22f, 0.22f, 0.36f); xf.rotateX(12f)
-            xf.drawPart(shader, vpMatrix, meshes.capsule, 0.32f, 0.68f, 0.32f, 0.28f, 0.96f, 0.24f, 0.94f, 0.92f, 6, 0.8f, 0.14f)
+            xf.drawPart(shader, vpMatrix, meshes.capsule, 0.32f, 0.68f, 0.32f, 0.28f, 0.96f, 0.24f, 0.94f, 0.92f, 6, 0.25f, 0.10f, 0.75f, subsurface = 0.88f, clearcoat = 1.0f)
             xf.push(); xf.translate(0f, 0.32f, 0f)
-            xf.drawPart(shader, vpMatrix, meshes.octagonalPlate, 0.30f, 0.12f, 0.30f, 0.18f, 0.22f, 0.18f, 1f, 0f, 4, 0.85f, 0.28f)
+            xf.drawPart(shader, vpMatrix, meshes.octagonalPlate, 0.30f, 0.12f, 0.30f, 0.18f, 0.22f, 0.18f, 1f, 0f, 4, 0.88f, 0.26f)
             xf.pop()
             xf.pop()
         }
@@ -325,18 +325,18 @@ class EnemyCharacterRenderer(
         // Pulsing Weak-Point Reactor Core framed by Opening Armored Rib Plates!
         val ribOpen = if (e.bossCoreExposed || e.bossPhase >= 2) 0.26f else 0.08f
         xf.push(); xf.translate(0f, 0.10f, -0.94f)
-        xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 1.05f * pulse, 1.05f * pulse, 0.72f, coreRgb[0], coreRgb[1], coreRgb[2], 1f, 1.0f, 6, 0.95f, 0.08f)
+        xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 1.05f * pulse, 1.05f * pulse, 0.72f, coreRgb[0], coreRgb[1], coreRgb[2], 1f, 1.0f, 6, 0.35f, 0.08f, 0.75f, subsurface = 0.95f, clearcoat = 1.0f)
         for (side in listOf(-1f, 1f)) {
             xf.push(); xf.translate(side * (0.58f + ribOpen), 0f, -0.06f); xf.rotateY(side * -22f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.42f, 1.15f, 0.26f, 0.34f + flash, 0.16f, 0.15f, 1f, 0.1f, 4, 0.84f, 0.26f)
+            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 0.42f, 1.15f, 0.26f, 0.34f + flash, 0.16f, 0.15f, 1f, 0.1f, 4, 0.88f, 0.24f, 0.95f, clearcoat = 0.35f)
             xf.pop()
         }
         xf.pop()
 
-        // Dorsal Magma Spines along Back
+        // Dorsal Magma Spines along Back with incandescent subsurface scatter
         for (i in -1..1) {
             xf.push(); xf.translate(i * 0.56f, 0.88f, 0.65f); xf.rotateX(-32f)
-            xf.drawPart(shader, vpMatrix, meshes.hornSpike, 0.36f, 1.15f, 0.36f, coreRgb[0] * 0.85f, coreRgb[1] * 0.65f, coreRgb[2] * 0.5f, 1f, 0.75f, 5, 0.7f, 0.25f)
+            xf.drawPart(shader, vpMatrix, meshes.hornSpike, 0.36f, 1.15f, 0.36f, coreRgb[0] * 0.85f, coreRgb[1] * 0.65f, coreRgb[2] * 0.5f, 1f, 0.75f, 5, 0.38f, 0.22f, 0.85f, subsurface = 0.85f, clearcoat = 0.82f)
             xf.pop()
         }
 
@@ -404,16 +404,16 @@ class EnemyCharacterRenderer(
         xf.drawPart(shader, vpMatrix, meshes.smoothSphere, 0.92f, 0.92f, 0.74f, psiRgb[0], psiRgb[1], psiRgb[2], 1f, 1.0f, 6, 0.95f, 0.08f)
         xf.pop()
 
-        // 4 Articulated Sweeping Crystal-Energy Wings (Upper & Lower Pairs!)
+        // 4 Articulated Sweeping Crystal-Energy Wings (Iridescent Clearcoat + Translucent SSS!)
         for (side in listOf(-1f, 1f)) {
             // Upper Royal Energy Wing
             xf.push(); xf.translate(side * 0.95f, 0.56f, 0.38f)
             xf.rotateY(side * -22f)
             xf.rotateZ(side * (-26f - wingFlap))
             xf.translate(side * 1.45f, 0.12f, 0f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 2.75f, 0.18f, 0.88f, psiRgb[0], psiRgb[1], psiRgb[2], 0.84f, 0.96f, 6, 0.95f, 0.10f)
+            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 2.75f, 0.18f, 0.88f, psiRgb[0], psiRgb[1], psiRgb[2], 0.84f, 0.96f, 6, 0.60f, 0.10f, 0.78f, subsurface = 0.85f, clearcoat = 1.0f)
             xf.translate(side * 1.42f, 0f, 0f); xf.rotateZ(side * -90f)
-            xf.drawPart(shader, vpMatrix, meshes.hornSpike, 0.42f, 1.15f, 0.22f, 0.28f, 0.95f, 1.0f, 0.92f, 1.0f, 6, 0.95f, 0.08f)
+            xf.drawPart(shader, vpMatrix, meshes.hornSpike, 0.42f, 1.15f, 0.22f, 0.28f, 0.95f, 1.0f, 0.92f, 1.0f, 6, 0.75f, 0.08f, 0.75f, subsurface = 0.90f, clearcoat = 1.0f)
             xf.pop()
 
             // Lower Sweeping Wing Blade
@@ -421,7 +421,7 @@ class EnemyCharacterRenderer(
             xf.rotateY(side * -28f)
             xf.rotateZ(side * (16f - wingFlap * 0.75f))
             xf.translate(side * 1.15f, -0.10f, 0f)
-            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 2.15f, 0.16f, 0.64f, psiRgb[0] * 0.88f, psiRgb[1] * 0.88f, psiRgb[2], 0.80f, 0.90f, 6, 0.95f, 0.10f)
+            xf.drawPart(shader, vpMatrix, meshes.beveledArmor, 2.15f, 0.16f, 0.64f, psiRgb[0] * 0.88f, psiRgb[1] * 0.88f, psiRgb[2], 0.80f, 0.90f, 6, 0.60f, 0.10f, 0.78f, subsurface = 0.82f, clearcoat = 1.0f)
             xf.pop()
 
             // Twin Articulated Clawed Psionic Arms

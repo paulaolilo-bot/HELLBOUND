@@ -3,6 +3,7 @@ package com.example.engine
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import com.example.data.EnemyClass
 import com.example.data.WeaponCategory
 import com.example.data.WeatherType
 import javax.microedition.khronos.egl.EGLConfig
@@ -24,6 +25,7 @@ class GameGLRenderer(
     private val vpMatrix = FloatArray(16)
     private val modelMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
+    private val dynamicLights = Array(ShaderProgram.MAX_DYNAMIC_LIGHTS) { PbrDynamicLight() }
 
     private var surfaceWidth = 1280
     private var surfaceHeight = 720
@@ -88,8 +90,14 @@ class GameGLRenderer(
     private fun renderScene() {
         val biome = engine.level.chapter.biome
         val quality = engine.settings.graphicsQuality
+        val envProfile = PbrMaterialSystem.resolveBiomeLighting(biome, engine.elapsedSec)
 
-        GLES30.glClearColor(biome.skyRgb[0], biome.skyRgb[1], biome.skyRgb[2], 1f)
+        GLES30.glClearColor(
+            envProfile.clearSkyColor[0],
+            envProfile.clearSkyColor[1],
+            envProfile.clearSkyColor[2],
+            1f
+        )
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
         shader.use()
@@ -104,44 +112,42 @@ class GameGLRenderer(
         )
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
-        GLES30.glUniform3f(shader.uLightDir, 0.45f, 0.82f, 0.35f)
-        GLES30.glUniform3f(shader.uCameraPos, engine.camEye.x, engine.camEye.y, engine.camEye.z)
-        GLES30.glUniform3f(shader.uFogColor, biome.fogRgb[0], biome.fogRgb[1], biome.fogRgb[2])
-        GLES30.glUniform1f(shader.uFogDensity, biome.fogDensity)
-        GLES30.glUniform1f(shader.uTime, engine.elapsedSec)
-        GLES30.glUniform1f(shader.uWetness, biome.wetness)
-        GLES30.glUniform1f(shader.uFresnelStrength, if (quality.enableSecondaryLight) 0.56f else 0.24f)
+        // Upload Biome-Driven PBR IBL & Directional Key/Fill Rig
+        shader.applyEnvironmentLighting(
+            profile = envProfile,
+            camX = engine.camEye.x,
+            camY = engine.camEye.y,
+            camZ = engine.camEye.z,
+            timeSec = engine.elapsedSec,
+            rimScale = if (quality.enableSecondaryLight) 1.0f else 0.45f
+        )
 
-        // Dynamic combat point light
-        if (quality.enableSecondaryLight || engine.dynamicLightColor[0] > 0.01f || engine.dynamicLightColor[2] > 0.01f) {
-            GLES30.glUniform3f(shader.uPointLightPos, engine.dynamicLightPos.x, engine.dynamicLightPos.y, engine.dynamicLightPos.z)
-            GLES30.glUniform3f(shader.uPointLightColor, engine.dynamicLightColor[0], engine.dynamicLightColor[1], engine.dynamicLightColor[2])
-        } else {
-            GLES30.glUniform3f(shader.uPointLightPos, 0f, 10f, 0f)
-            GLES30.glUniform3f(shader.uPointLightColor, 0f, 0f, 0f)
-        }
+        // Gather up to 4 Real-Time Dynamic Environment & Combat Point Lights
+        val activeLightCount = gatherDynamicLights(quality.enableSecondaryLight)
+        shader.applyDynamicLights(dynamicLights, activeLightCount)
 
-        // Weapon-mounted tactical flashlight cone
+        // Weapon-mounted volumetric tactical flashlight cone
         if (quality.enableSecondaryLight && !engine.player.dead) {
             val muzzle = engine.computeMuzzleWorldPos()
             val spotDir = Math3D.forwardFromYawPitch(engine.player.yawDeg, engine.player.pitchDeg)
             GLES30.glUniform3f(shader.uSpotPos, muzzle.x, muzzle.y, muzzle.z)
             GLES30.glUniform3f(shader.uSpotDir, spotDir.x, spotDir.y, spotDir.z)
-            GLES30.glUniform3f(shader.uSpotColor, 0.90f, 0.94f, 1.0f)
+            GLES30.glUniform3f(shader.uSpotColor, 0.92f, 0.96f, 1.05f)
         } else {
             GLES30.glUniform3f(shader.uSpotPos, 0f, 10f, 0f)
             GLES30.glUniform3f(shader.uSpotDir, 0f, -1f, 0f)
             GLES30.glUniform3f(shader.uSpotColor, 0f, 0f, 0f)
         }
 
-        // 1. Wet/weathered tactical floor plane
+        // 1. Wet/weathered tactical floor plane with procedural rain ripples & puddle reflections
         drawWorldMesh(
             mesh = meshes.groundPlane,
             x = 0f, y = 0f, z = 0f,
             sx = engine.level.arenaHalfX * 2.15f, sy = 1f, sz = engine.level.arenaHalfZ * 2.15f,
             rotY = 0f,
             r = biome.floorRgb[0], g = biome.floorRgb[1], b = biome.floorRgb[2], a = 1f,
-            emissive = 0f, patternMode = 1, metallic = 0.14f, roughness = 0.56f
+            emissive = 0f, patternMode = 1, metallic = 0.16f, roughness = 0.54f,
+            aoStrength = 0.92f, subsurface = 0f, clearcoat = biome.wetness * 0.65f
         )
 
         // 2. World blocks (walls, cover barriers, pillars, lava/psionic rifts, barrels, terminals, stations)
@@ -157,12 +163,30 @@ class GameGLRenderer(
                 BlockStyle.LOW_COVER, BlockStyle.HIGH_COVER, BlockStyle.WALL -> 2
                 BlockStyle.RIFT_LAVA -> 3
                 BlockStyle.TERMINAL, BlockStyle.EXTRACTION_BEACON -> 6
+                BlockStyle.AMMO_CACHE, BlockStyle.SUPPLY_CRATE, BlockStyle.EXPLOSIVE_BARREL -> 4
                 else -> 0
             }
             val em = when {
                 blk.interacted -> 0.08f
                 blk.style == BlockStyle.TERMINAL || blk.style == BlockStyle.EXTRACTION_BEACON -> blk.emissive * pulse
                 else -> blk.emissive
+            }
+            val metallic = when (blk.style) {
+                BlockStyle.EXPLOSIVE_BARREL, BlockStyle.AMMO_CACHE, BlockStyle.SUPPLY_CRATE -> 0.72f
+                BlockStyle.LOW_COVER -> 0.44f
+                BlockStyle.TERMINAL, BlockStyle.EXTRACTION_BEACON -> 0.85f
+                else -> 0.16f
+            }
+            val roughness = when (blk.style) {
+                BlockStyle.EXPLOSIVE_BARREL, BlockStyle.AMMO_CACHE -> 0.34f
+                BlockStyle.LOW_COVER -> 0.48f
+                BlockStyle.TERMINAL, BlockStyle.EXTRACTION_BEACON -> 0.16f
+                else -> 0.62f
+            }
+            val clearcoat = when (blk.style) {
+                BlockStyle.TERMINAL, BlockStyle.EXTRACTION_BEACON -> 0.9f
+                BlockStyle.EXPLOSIVE_BARREL -> 0.35f
+                else -> biome.wetness * 0.28f
             }
             drawWorldMesh(
                 mesh = mesh,
@@ -171,13 +195,17 @@ class GameGLRenderer(
                 rotY = 0f,
                 r = blk.colorRgb[0], g = blk.colorRgb[1], b = blk.colorRgb[2], a = 1f,
                 emissive = em, patternMode = pattern,
-                metallic = if (blk.style == BlockStyle.LOW_COVER || blk.style == BlockStyle.EXPLOSIVE_BARREL) 0.42f else 0.16f,
-                roughness = 0.52f
+                metallic = metallic,
+                roughness = roughness,
+                aoStrength = 0.90f,
+                subsurface = if (blk.style == BlockStyle.RIFT_LAVA) 0.55f else 0f,
+                clearcoat = clearcoat
             )
             if ((blk.style == BlockStyle.TERMINAL || blk.style == BlockStyle.EXTRACTION_BEACON) && !blk.interacted && engine.gameMode == GameMode.CAMPAIGN) {
                 drawWorldMesh(
                     meshes.cylinder, blk.cx, 3.6f, blk.cz, 0.22f, 5.2f, 0.22f, 0f,
-                    blk.colorRgb[0], blk.colorRgb[1], blk.colorRgb[2], 0.34f, emissive = 0.95f, patternMode = 6
+                    blk.colorRgb[0], blk.colorRgb[1], blk.colorRgb[2], 0.34f, emissive = 0.95f, patternMode = 6,
+                    metallic = 0.9f, roughness = 0.1f, aoStrength = 0.8f, subsurface = 0f, clearcoat = 1f
                 )
             }
         }
@@ -187,7 +215,7 @@ class GameGLRenderer(
         if (snap != null && !engine.player.inCover && !engine.player.downed) {
             drawWorldMesh(
                 meshes.cylinder, snap.snapX, 0.04f, snap.snapZ, 0.85f, 0.04f, 0.85f, 0f,
-                0.22f, 0.78f, 0.98f, 0.65f, emissive = 0.9f, patternMode = 6
+                0.22f, 0.78f, 0.98f, 0.65f, emissive = 0.9f, patternMode = 6, clearcoat = 1f
             )
         }
 
@@ -195,11 +223,11 @@ class GameGLRenderer(
         if (engine.input.grenadeHolding && engine.player.grenades > 0 && !engine.player.downed) {
             val arc = engine.computeGrenadeArcPoints()
             for (pt in arc) {
-                drawWorldMesh(meshes.smoothSphere, pt.x, pt.y, pt.z, 0.14f, 0.14f, 0.14f, 0f, 0.25f, 0.96f, 0.55f, 0.9f, 1.0f, 6)
+                drawWorldMesh(meshes.smoothSphere, pt.x, pt.y, pt.z, 0.14f, 0.14f, 0.14f, 0f, 0.25f, 0.96f, 0.55f, 0.9f, 1.0f, 6, clearcoat = 1f)
             }
             val land = arc.lastOrNull()
             if (land != null) {
-                drawWorldMesh(meshes.cylinder, land.x, 0.06f, land.z, 3.2f, 0.05f, 3.2f, 0f, 0.98f, 0.45f, 0.14f, 0.32f, 0.95f, 6)
+                drawWorldMesh(meshes.cylinder, land.x, 0.06f, land.z, 3.2f, 0.05f, 3.2f, 0f, 0.98f, 0.45f, 0.14f, 0.32f, 0.95f, 6, clearcoat = 1f)
             }
         }
 
@@ -263,7 +291,7 @@ class GameGLRenderer(
             soldierRenderer.drawDetailedTurret(vpMatrix, t, quality.enableShadows)
         }
 
-        // 8. High-Detail Articulated 3D Enemies & Both Alpha Bosses
+        // 8. High-Detail Articulated 3D Enemies & Both Alpha Bosses (with Organic SSS + Chitin Clearcoat!)
         for (e in engine.enemies) {
             if (!e.alive) continue
             enemyRenderer.drawEnemy(vpMatrix, e, quality.enableShadows)
@@ -273,7 +301,8 @@ class GameGLRenderer(
         for (p in engine.projectiles) {
             drawWorldMesh(
                 meshes.smoothSphere, p.x, p.y, p.z, p.scale * 2f, p.scale * 2f, p.scale * 2f, 0f,
-                p.colorRgb[0], p.colorRgb[1], p.colorRgb[2], 1f, emissive = 0.95f, patternMode = 6
+                p.colorRgb[0], p.colorRgb[1], p.colorRgb[2], 1f, emissive = 0.95f, patternMode = 6,
+                subsurface = 0.4f, clearcoat = 1f
             )
         }
 
@@ -285,7 +314,8 @@ class GameGLRenderer(
             val yaw = Math3D.yawDegFromDir(diff.x, diff.z)
             drawWorldMesh(
                 meshes.cube, mid.x, mid.y, mid.z, 0.055f, 0.055f, len, yaw,
-                t.colorRgb[0], t.colorRgb[1], t.colorRgb[2], 0.86f, emissive = 1.0f, patternMode = 6
+                t.colorRgb[0], t.colorRgb[1], t.colorRgb[2], 0.86f, emissive = 1.0f, patternMode = 6,
+                clearcoat = 0.8f
             )
         }
 
@@ -300,6 +330,107 @@ class GameGLRenderer(
 
         // 12. Atmospheric 3D Weather (Rain streaks, Volcanic Embers, Bioluminescent Spores)
         drawWeather(biome.weather, quality.weatherParticleCount)
+    }
+
+    /**
+     * Collects up to 4 highest-priority dynamic point lights around the player so metallic armor
+     * plates and wet organic carapaces respond dynamically to gunfire, projectiles, lava rifts, and bosses.
+     */
+    private fun gatherDynamicLights(enableMultiLights: Boolean): Int {
+        var count = 0
+        val px = engine.player.x
+        val pz = engine.player.z
+
+        // Slot 0: Primary combat flash (player muzzle flash, grenade/barrel explosion, boss burst)
+        val c0 = engine.dynamicLightColor
+        if (c0[0] > 0.01f || c0[1] > 0.01f || c0[2] > 0.01f) {
+            dynamicLights[count++].set(
+                engine.dynamicLightPos.x, engine.dynamicLightPos.y, engine.dynamicLightPos.z,
+                c0[0], c0[1], c0[2], 1.55f
+            )
+        }
+
+        if (!enableMultiLights) return count
+
+        // Slot 1: Active ally/turret gunfire flash OR nearest live glowing projectile (plasma, acid, psionic orb)
+        if (engine.ally.muzzleFlashTimer > 0f && count < ShaderProgram.MAX_DYNAMIC_LIGHTS) {
+            dynamicLights[count++].set(
+                engine.ally.x, engine.ally.y + 1.35f, engine.ally.z,
+                1.0f, 0.78f, 0.35f, 1.25f
+            )
+        } else if (engine.projectiles.isNotEmpty() && count < ShaderProgram.MAX_DYNAMIC_LIGHTS) {
+            var bestProj = engine.projectiles[0]
+            var bestDistSq = PbrMaterialSystem.distanceSquared(px, pz, bestProj.x, bestProj.z)
+            for (i in 1 until engine.projectiles.size) {
+                val cand = engine.projectiles[i]
+                val dSq = PbrMaterialSystem.distanceSquared(px, pz, cand.x, cand.z)
+                if (dSq < bestDistSq) {
+                    bestDistSq = dSq
+                    bestProj = cand
+                }
+            }
+            if (bestDistSq < 360f) {
+                dynamicLights[count++].set(
+                    bestProj.x, bestProj.y + 0.25f, bestProj.z,
+                    bestProj.colorRgb[0], bestProj.colorRgb[1], bestProj.colorRgb[2], 1.15f
+                )
+            }
+        }
+
+        // Slot 2: Nearest glowing world environment fixture (Lava Rift, Tactical Terminal, Extraction Beacon)
+        if (count < ShaderProgram.MAX_DYNAMIC_LIGHTS) {
+            var nearestEnv: WorldBlock? = null
+            var nearestEnvDistSq = 400f
+            for (blk in engine.level.blocks) {
+                if (blk.destroyed) continue
+                val isEmitter = blk.style == BlockStyle.RIFT_LAVA ||
+                    ((blk.style == BlockStyle.TERMINAL || blk.style == BlockStyle.EXTRACTION_BEACON) && !blk.interacted)
+                if (!isEmitter) continue
+                val dSq = PbrMaterialSystem.distanceSquared(px, pz, blk.cx, blk.cz)
+                if (dSq < nearestEnvDistSq) {
+                    nearestEnvDistSq = dSq
+                    nearestEnv = blk
+                }
+            }
+            if (nearestEnv != null) {
+                val flicker = 0.85f + 0.15f * sin(engine.elapsedSec * 5.2f)
+                val height = if (nearestEnv.style == BlockStyle.RIFT_LAVA) 0.9f else 2.0f
+                dynamicLights[count++].set(
+                    nearestEnv.cx, height, nearestEnv.cz,
+                    nearestEnv.colorRgb[0], nearestEnv.colorRgb[1], nearestEnv.colorRgb[2],
+                    1.05f * flicker
+                )
+            }
+        }
+
+        // Slot 3: Active Alpha Boss energy core glow (Colossus furnace / Leviathan psionic crown) OR firing turret
+        if (count < ShaderProgram.MAX_DYNAMIC_LIGHTS) {
+            val boss = engine.enemies.firstOrNull { it.alive && it.isBoss }
+            if (boss != null) {
+                val pulse = 0.85f + 0.20f * sin(engine.elapsedSec * 3.6f)
+                if (boss.archetype == EnemyClass.LEVIATHAN_BOSS) {
+                    val r = if (boss.bossPhase == 3) 1.0f else 0.65f
+                    val g = 0.24f
+                    val b = 1.0f
+                    dynamicLights[count++].set(boss.x, 3.2f, boss.z, r, g, b, 1.45f * pulse)
+                } else {
+                    val r = if (boss.bossPhase == 3) 0.22f else 1.0f
+                    val g = if (boss.bossPhase == 3) 0.92f else 0.34f
+                    val b = if (boss.bossPhase == 3) 1.0f else 0.12f
+                    dynamicLights[count++].set(boss.x, 3.0f, boss.z, r, g, b, 1.45f * pulse)
+                }
+            } else {
+                val firingTurret = engine.turrets.firstOrNull { it.alive && it.muzzleFlashTimer > 0f }
+                if (firingTurret != null) {
+                    dynamicLights[count++].set(
+                        firingTurret.x, 1.25f, firingTurret.z,
+                        1.0f, 0.72f, 0.24f, 1.15f
+                    )
+                }
+            }
+        }
+
+        return count
     }
 
     private fun drawWeather(weather: WeatherType, count: Int) {
@@ -324,7 +455,10 @@ class GameGLRenderer(
         emissive: Float,
         patternMode: Int,
         metallic: Float = 0.18f,
-        roughness: Float = 0.58f
+        roughness: Float = 0.58f,
+        aoStrength: Float = 0.90f,
+        subsurface: Float = 0.0f,
+        clearcoat: Float = 0.0f
     ) {
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, x, y, z)
@@ -339,6 +473,9 @@ class GameGLRenderer(
         GLES30.glUniform1i(shader.uPatternMode, patternMode)
         GLES30.glUniform1f(shader.uMetallic, metallic)
         GLES30.glUniform1f(shader.uRoughness, roughness)
+        GLES30.glUniform1f(shader.uAoStrength, aoStrength)
+        GLES30.glUniform1f(shader.uSubsurface, subsurface)
+        GLES30.glUniform1f(shader.uClearcoat, clearcoat)
         mesh.draw()
     }
 }
